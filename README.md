@@ -14,7 +14,7 @@ Run these commands from the project root.
 python3 gen-xylemical-svg --seed 0
 python3 gen-xylemical-svg --seed 0 --no-background -o output/transparent.svg
 python3 gen-xylemical-svg --seed random --count 10 -o output/batch/
-python3 -m gen_xylemical_svg --grid-type triangle --seed 9 --guides
+python3 -m gen_xylemical_svg --grid-type triangle --r-ratio-type supergolden --seed 9 --guides
 ```
 
 The default SVG has a dark glyph on a white background. Use `--no-background` alone for a transparent canvas. Add `--stroke --unfill` for outlines only.
