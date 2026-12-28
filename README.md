@@ -1,6 +1,6 @@
 # gen-xylemical-svg
 
-Generate SVG glyphs from circular arcs and straight tangents, inspired by Xylem typeface.
+Generate random SVG glyphs from circular arcs and straight tangents, inspired by Xylem typeface.
 
 ![Generated glyph shown side by side with and without construction guides](examples/preview0.png)
 
