@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0
+## 0.2.0　— 2026-12-28
 
 - Changed the default `--density` from 24 to 15. A 13×13 grid now samples 25 sites by default.
 - Added a white background covering the full SVG viewBox. Use `--no-background` for transparent output.
