@@ -63,13 +63,13 @@ The `golden` and `supergolden` series use the square roots of 1.272 and 1.2106 a
 
 Indices start at zero. The generator shifts all six indices together to bring the largest radius as close as possible to `--r-max-percent` of the shorter grid span. If the initial selection already exceeds the target, it stays in place.
 
-On the default 13×13 square grid, the shift is 7. The selected `golden` indices are `7 8 10 12 14 17`, giving multipliers of approximately `2.321, 2.618, 3.330, 4.236, 5.388, 7.729`. The largest radius is about 3.33 times the smallest. Use `--r-scale 1.5` to increase all radii by 50% while keeping the selected indices.
+On the default 13×13 square grid, the shift is 7. The selected `golden` indices are `7 8 10 12 14 17`, giving multipliers of approximately `2.321, 2.618, 3.330, 4.236, 5.388, 7.729`. The largest radius is about 3.33 times the smallest. Use `--r-scale 1.27` to increase all radii by 27% while keeping the selected indices.
 
 Compare the default spacing with six consecutive indices.
 
 ```sh
 python3 gen-xylemical-svg --r-ratio-array "0 1 3 5 7 10" --seed 7 --guides
-python3 gen-xylemical-svg --r-ratio-array "0 1 2 3 4 5" --seed 7 --guides
+python3 gen-xylemical-svg --r-ratio-array "0 2 4 6 8 10" --seed 7 --guides
 ```
 
 The SVG metadata records the requested indices in `ratioArray`, the target in `maxRPercent`, and the six selected multipliers in `radiusRatios`.
