@@ -1,0 +1,12 @@
+[project]
+name = "gen-xylemical-svg"
+version = "0.2.0"
+description = "Procedural SVG glyphs made of circular arcs and common tangents"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+gen-xylemical-svg = "gen_xylemical_svg.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
