@@ -47,7 +47,7 @@ Files go to `output/xylemical-<seed>.svg` by default. **Existing files are prese
 | `--guides`, `--margin` | off, `18` | Show construction geometry and set padding on all sides. |
 | `--count`, `-o` / `--out` | `1`, `./output/` | Set the number of new files and a destination directory or SVG filename. |
 
-Enter percentages as numbers without a `%` suffix. For example, `--slot-prob 37.5` means 37.5%. Probabilities range from 0 to 100. For slots and bumps, `0` disables the feature and `100` always attempts placement when at least one notch has formed and enough circles remain. Placement still requires a valid fit.
+Enter percentages as numbers without a `%` suffix. For example, `--slot-prob 38.2` means 38.2%. Probabilities range from 0 to 100. For slots and bumps, `0` disables the feature and `100` always attempts placement when at least one notch has formed and enough circles remain. Placement still requires a valid fit.
 
 ## Density and visible circles
 
