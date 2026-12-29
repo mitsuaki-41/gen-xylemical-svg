@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.3.0 — 2026-12-29
+## 0.3.1 — 2026-12-29
 
-- Derive the four exponential series from the sum S of the requested radius indices. The ordinary divisor is `66 / S` and the primary divisor is `396 / S`. The primary series still starts at prime 2 with a multiplier of 1.
+- Added `--r-divisor` for the four exponential radius series. The default `mean-gap` uses the average index gap. Choose `66-over-sum` to reproduce the previous calculation. SVG metadata records the mode in `ratioDivisor`.
 - Removed automatic shrinking when the initial radius selection exceeds `--r-max-percent`. The SVG records the grid base radius including `--r-scale` in `radiusUnit`.
 
 ## 0.2.0 — 2026-12-28

@@ -16,9 +16,9 @@ from .geometry import (CCW, CW, EPS, Arc, Circle, InvalidPath, Line, Segment, Ve
 
 DEFAULT_MAX_R_PERCENT = 24
 DEFAULT_RATIO_ARRAY = (0, 1, 3, 5, 7, 10)
+DIVISOR_MODES = ("mean-gap", "66-over-sum")
 GRID_TYPES = ("square", "triangle")
 _BASES = {"golden": 1.272, "supergolden": 1.2106}
-_INDEX_SUM = sum(range(12))  # 0 + 1 + ... + 11 = 66
 _PRIMARY = {f"primary-{name}": base for name, base in _BASES.items()}
 RATIO_TYPES = (*_BASES, *_PRIMARY, "natural", "prime")
 
@@ -35,21 +35,30 @@ def _primes() -> Iterator[int]:
                 yield n
 
 
-def _ratio_series(kind: str, indices: tuple[int, ...] = DEFAULT_RATIO_ARRAY) -> Iterator[float]:
-    # Use the requested positions, before the grid-dependent index shift.
-    array_sum = sum(indices)
+def _ratio_series(kind: str, indices: tuple[int, ...] = DEFAULT_RATIO_ARRAY,
+                  divisor_mode: str = "mean-gap") -> Iterator[float]:
     if kind == "natural":
         yield from count(1)
+        return
     elif kind == "prime":
         yield from _primes()
-    elif kind in _PRIMARY:
+        return
+
+    # Use the requested indices before the grid-dependent shift.
+    factor = 6 if kind in _PRIMARY else 1
+    if divisor_mode == "mean-gap":
+        divisor = factor * ((indices[-1] - indices[0]) / (len(indices) - 1))
+    elif divisor_mode == "66-over-sum":
+        # Multiply before division to reproduce the original primary series.
+        divisor = (66 * factor) / sum(indices)
+    else:
+        raise ValueError("Unknown radius divisor mode")
+    if kind in _PRIMARY:
         base = _PRIMARY[kind]
         # Six prime-exponent units span one ordinary step. Prime 2 starts at 1.
-        divisor = (_INDEX_SUM * 6) / array_sum
         yield from (base ** ((p - 2) / divisor) for p in _primes())
     else:
         base = _BASES[kind]
-        divisor = _INDEX_SUM / array_sum
         yield from (base ** (n / divisor) for n in count())
 
 
@@ -60,12 +69,13 @@ def _check_ratio_array(indices: tuple[int, ...]) -> None:
 
 
 def ratio_set(kind: str, span: float, max_r_percent: float = DEFAULT_MAX_R_PERCENT,
-              indices: tuple[int, ...] = DEFAULT_RATIO_ARRAY) -> tuple[float, ...]:
+              indices: tuple[int, ...] = DEFAULT_RATIO_ARRAY,
+              divisor_mode: str = "mean-gap") -> tuple[float, ...]:
     """Shift all six indices together to place the largest radius nearest the target."""
     _check_ratio_array(indices)
     target = span * (max_r_percent / 100)
     levels: deque[float] = deque(maxlen=indices[-1] + 1)
-    for value in _ratio_series(kind, indices):
+    for value in _ratio_series(kind, indices, divisor_mode):
         if len(levels) == levels.maxlen and abs(value - target) >= abs(levels[-1] - target):
             break
         levels.append(value)
@@ -95,9 +105,12 @@ class Grid:
     slot_type: str = "closed"
     max_r_percent: float = DEFAULT_MAX_R_PERCENT
     r_ratio_array: tuple[int, ...] = DEFAULT_RATIO_ARRAY
+    r_divisor: str = "mean-gap"
 
     def __post_init__(self):
         _check_ratio_array(self.r_ratio_array)
+        if self.r_divisor not in DIVISOR_MODES:
+            raise ValueError("Unknown radius divisor mode")
         if self.kind not in GRID_TYPES or min(self.cols, self.rows) < 2:
             raise ValueError("Expected a square or triangular grid of at least 2x2")
         if self.r_type not in ("area-equivalence", "grid-perfect") or self.r_ratio_type not in RATIO_TYPES:
@@ -132,7 +145,7 @@ class Grid:
         pitch = sqrt(3) / 2 if self.kind == "triangle" else 1
         short_side = min((self.cols - 1) * pitch, self.rows - 1)
         return ratio_set(self.r_ratio_type, short_side / self._radius_factor,
-                         self.max_r_percent, self.r_ratio_array)
+                         self.max_r_percent, self.r_ratio_array, self.r_divisor)
 
     @cached_property
     def radii(self) -> tuple[float, ...]:
@@ -146,7 +159,7 @@ class Grid:
     @cached_property
     def bridge_radii(self) -> tuple[float, ...]:
         """Include smaller series entries for the adaptive bridge only."""
-        series = _ratio_series(self.r_ratio_type, self.r_ratio_array)
+        series = _ratio_series(self.r_ratio_type, self.r_ratio_array, self.r_divisor)
         smaller = takewhile(lambda k: k < self.ratios[0], series)
         return tuple(self.radius * k for k in smaller) + self.radii
 

@@ -41,18 +41,23 @@ The six entries in `--r-ratio-array` are strictly increasing nonnegative indices
 
 Measure the span as the smaller of (columns − 1) × horizontal pitch and (rows − 1) × G. Turn corrections and slot bends move down one selected level, skipping omitted terms.
 
-For the four exponential series, define `S = sum(indices)` using the six requested indices before any shift. The constant 66 is the sum of 0 through 11. The same S applies to the smaller terms used for adaptive slot bridges. Let n be the zero-based series index and p the corresponding prime in 2, 3, 5, 7, 11, ….
+The four exponential series use the divisor D selected by `--r-divisor`. Compute it from the requested indices before applying k. Adaptive slot bridges use the same D for earlier terms.
+
+- `mean-gap` (default) uses `D = (indices[-1] - indices[0]) / (len(indices) - 1)`. The five adjacent gaps sum to the last index minus the first.
+- `66-over-sum` uses `D = 66 / S`, where `S = sum(indices)` and `66 = sum(range(12))`. For the primary series, calculate `396 / S` directly to preserve the original floating-point results.
+
+Let n be the zero-based series index and p the corresponding prime in 2, 3, 5, 7, 11, ….
 
 | Series | Multiplier |
 | --- | --- |
-| `golden` | `1.272 ** (n / (66 / S))` |
-| `supergolden` | `1.2106 ** (n / (66 / S))` |
-| `primary-golden` | `1.272 ** ((p - 2) / (396 / S))` |
-| `primary-supergolden` | `1.2106 ** ((p - 2) / (396 / S))` |
+| `golden` | `1.272 ** (n / D)` |
+| `supergolden` | `1.2106 ** (n / D)` |
+| `primary-golden` | `1.272 ** ((p - 2) / (6 * D))` |
+| `primary-supergolden` | `1.2106 ** ((p - 2) / (6 * D))` |
 | `natural` | `n + 1` |
 | `prime` | `p` |
 
-The first prime gives a multiplier of 1. For base B, the ratio of the terms at p = 13 and p = 7 is `B ** (6 / (396 / S))`, exactly one ordinary step. The default indices sum to 26, giving divisors of 66/26 and 396/26. A sum of 33 gives the divisors 2 and 12.
+With `mean-gap`, the default indices give D = 2 and 6D = 12. In this mode, for each ordinary exponential series the exponent difference between the largest and smallest selected terms is exactly `(indices[-1] - indices[0]) / D = 5`. In each primary series, p = 2 gives a multiplier of 1 and a prime gap of 6 gives the same ratio as one ordinary index step. Uneven prime gaps make the overall range variable.
 
 If the largest unshifted radius already exceeds the target, the shift stays at zero. All six series use the grid’s base radius, including `--r-scale`, for both the selected terms and earlier adaptive bridge terms. The CLI also accepts `--ratio-type` and `--max-r-percent` as aliases for `--r-ratio-type` and `--r-max-percent`.
 

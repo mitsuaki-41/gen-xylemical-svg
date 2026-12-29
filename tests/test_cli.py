@@ -35,6 +35,7 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(opts.cross_prob, 62)
         self.assertEqual(opts.max_r_percent, 24)
         self.assertEqual(opts.r_ratio_array, (0, 1, 3, 5, 7, 10))
+        self.assertEqual(opts.r_divisor, "mean-gap")
         self.assertEqual(opts.slot_prob, 38)
         self.assertEqual(opts.bump_prob, 62)
         self.assertEqual(opts.snap_type, "center")
@@ -89,11 +90,11 @@ class CommandTests(unittest.TestCase):
             self.assertEqual(default, sample("explicit.svg", "--r-max-percent", "24"))
             self.assertEqual(default, sample("alias.svg", "--max-r-percent", "24"))
             custom = sample("custom.svg", "--r-max-percent", "38.5")
-            for data, percent, shift in ((default, "24", 12), (custom, "38.5", 17)):
+            for data, percent, shift in ((default, "24", 7), (custom, "38.5", 11)):
                 meta = ET.fromstring(data).find("{*}metadata")
                 self.assertEqual(meta.get("maxRPercent"), percent)
                 ratios = tuple(map(float, meta.get("radiusRatios").split()))
-                expected = tuple(1.272 ** ((n + shift) / (66 / 26)) for n in (0, 1, 3, 5, 7, 10))
+                expected = tuple(1.272 ** ((n + shift) / 2) for n in (0, 1, 3, 5, 7, 10))
                 self.assertEqual(ratios, expected)
                 self.assertAlmostEqual(float(meta.get("radiusUnit")), 9 / 2 ** .5)
 
@@ -105,7 +106,23 @@ class CommandTests(unittest.TestCase):
             meta = ET.parse(dest).find("{*}metadata")
             self.assertEqual(meta.get("ratioArray"), "0 2 3 4 5 7")
             self.assertEqual(tuple(map(float, meta.get("radiusRatios").split())),
-                             tuple(1.272 ** ((20 + n) / (66 / 21)) for n in (0, 2, 3, 4, 5, 7)))
+                             tuple(1.272 ** ((5 + n) / (7 / 5)) for n in (0, 2, 3, 4, 5, 7)))
+
+    def test_radius_divisor_modes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            def sample(name, *args):
+                dest = Path(temp) / name
+                self.run_cli("-m", "gen_xylemical_svg", "--seed", "0", "-o", dest, *args)
+                return dest.read_bytes()
+
+            default = sample("default.svg")
+            self.assertEqual(default, sample("mean.svg", "--r-divisor", "mean-gap"))
+            self.assertEqual(ET.fromstring(default).find("{*}metadata").get("ratioDivisor"), "mean-gap")
+            legacy = sample("sum.svg", "--r-divisor", "66-over-sum")
+            meta = ET.fromstring(legacy).find("{*}metadata")
+            self.assertEqual(meta.get("ratioDivisor"), "66-over-sum")
+            self.assertEqual(tuple(map(float, meta.get("radiusRatios").split())),
+                             tuple(1.272 ** ((12 + n) / (66 / 26)) for n in (0, 1, 3, 5, 7, 10)))
 
     def test_reject_invalid_ratio_array(self):
         for value in ("", "0 1 2 3 4", "0 1 2 3 4 5 6", "0 1 1 4 7 9", "0 2 1 4 7 9",
@@ -157,7 +174,7 @@ class CommandTests(unittest.TestCase):
     def test_clockwise_bump_and_guides(self):
         with tempfile.TemporaryDirectory() as temp:
             out = Path(temp) / "clockwise.svg"
-            self.run_cli("gen-xylemical-svg", "--rotation-direction", "cw", "--seed", "2", "--density", "24",
+            self.run_cli("gen-xylemical-svg", "--rotation-direction", "cw", "--seed", "1", "--density", "24",
                          "--guides", "-o", out)
             svg = ET.parse(out)
             meta = svg.find("{*}metadata")
@@ -170,7 +187,7 @@ class CommandTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             def run(name, *options):
                 dest = Path(temp) / f"{name}.svg"
-                self.run_cli("gen-xylemical-svg", "--seed", "8", "--grid-size", "20x10", "--r-ratio-array", "0 2 4 7 9 11",
+                self.run_cli("gen-xylemical-svg", "--seed", "8", "--grid-size", "20x10", "--r-ratio-array", "0 2 4 6 8 10",
                              "--r-max-percent", "25", "--cross-prob", "36", "--slot-prob", "100", "--bump-prob", "0",
                              "--snap-type", "vertical-edge", "--density", "24",
                              "--guides", "-o", dest, *options)
@@ -195,8 +212,8 @@ class CommandTests(unittest.TestCase):
 
     def test_adaptive_outline_and_guides(self):
         with tempfile.TemporaryDirectory() as temp:
-            args = ["--seed", "0", "--density", "24", "--slot-prob", "100", "--bump-prob", "100", "--slot-type", "open",
-                    "--r-ratio-array", "0 2 4 7 9 11", "--slot-snap-type", "adaptive", "--guides", "--stroke", "--unfill"]
+            args = ["--seed", "1", "--density", "24", "--slot-prob", "100", "--bump-prob", "100", "--slot-type", "open",
+                    "--r-ratio-array", "0 2 4 6 8 10", "--slot-snap-type", "adaptive", "--guides", "--stroke", "--unfill"]
             out = Path(temp) / "adaptive.svg"
             self.run_cli("gen-xylemical-svg", *args, "-o", out)
             other = Path(temp) / "repeat.svg"
@@ -411,6 +428,7 @@ class CommandTests(unittest.TestCase):
     def test_reject_bad_parameters(self):
         for flag, value in [("--grid", "15x22"), ("--grid-size", "5"), ("--grid-size", "1x10"),
                             ("--array-ratio-array", "0 2 3 4 5 7"),
+                            ("--r-divisor", "invalid"),
                             ("--rotation-direction", "inward"), ("--slot-snap-type", "invalid"),
                             ("--slot-type", "invalid"), ("--no-background", "off"),
                             ("--r-type", "invalid"), ("--ratio-type", "invalid"), ("--snap-type", "invalid"),

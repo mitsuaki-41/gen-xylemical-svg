@@ -11,7 +11,7 @@ from itertools import count
 from pathlib import Path
 from typing import Iterator
 
-from .layout import (DEFAULT_BUMP_PERCENT, DEFAULT_SLOT_PERCENT, GRID_TYPES, RATIO_TYPES,
+from .layout import (DEFAULT_BUMP_PERCENT, DEFAULT_SLOT_PERCENT, DIVISOR_MODES, GRID_TYPES, RATIO_TYPES,
                      SLOT_SNAP_TYPES, SLOT_TYPES, SNAP_TYPES, Grid, generate)
 from .render_svg import render_svg
 
@@ -61,6 +61,9 @@ def parser() -> argparse.ArgumentParser:
                      default=" ".join(map(str, Grid.r_ratio_array)),
                      help="Six increasing zero-based radius indices in one quoted string, "
                           "inspired by a hexatonic scale")
+    cli.add_argument("--r-divisor", choices=DIVISOR_MODES, default=Grid.r_divisor,
+                     help="Exponential radius series divisor D, either the mean index gap "
+                          "or 66 divided by the sum of the requested indices")
     cli.add_argument("--snap-type", choices=SNAP_TYPES, default=Grid.snap_type,
                      help="First-stage grid anchor. edge mixes both axes, horizontal-edge uses left/right, "
                           "vertical-edge uses top/bottom")
@@ -153,7 +156,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         grid = Grid(*opts.grid_size, opts.grid_step, opts.grid_type, opts.r_scale,
                     opts.r_type, opts.r_ratio_type, opts.snap_type, opts.slot_snap_type, opts.slot_type,
-                    max_r_percent=opts.max_r_percent, r_ratio_array=opts.r_ratio_array)
+                    max_r_percent=opts.max_r_percent, r_ratio_array=opts.r_ratio_array,
+                    r_divisor=opts.r_divisor)
         seeds, advance = seed_sequence(getattr(opts, "seed", None))
         # A literal single filename never varies with the seed. Suffix it on collision.
         if opts.count == 1 and opts.out.suffix.lower() == ".svg" and not opts.out.is_dir():

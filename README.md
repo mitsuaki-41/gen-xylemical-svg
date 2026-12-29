@@ -40,6 +40,7 @@ Files go to `output/xylemical-<seed>.svg` by default. **Existing files are prese
 | `--r-type`, `--r-scale` | `grid-perfect`, `1.0` | Choose the base radius formula (`grid-perfect` or `area-equivalence`) and scale. |
 | `--r-ratio-type` | `golden` | Choose `golden`, `supergolden`, `primary-golden`, `primary-supergolden`, `natural`, or `prime`. |
 | `--r-ratio-array` | `"0 1 3 5 7 10"` | Inspired by a hexatonic scale, six indices set the spacing of the radii. Quote the list of strictly increasing, nonnegative integers. |
+| `--r-divisor` | `mean-gap` | Choose the mean index gap or `66-over-sum` for the four exponential series. |
 | `--no-background` | off | Omit the white background, including the margin and the area behind any cutout. |
 | `--stroke` | off | Draw outlines around the glyph and its cutout. |
 | `--unfill` | off | Remove the fill. Combine with `--stroke` for outlines only. |
@@ -59,13 +60,16 @@ Use `--guides` to inspect the chosen circles. Unused candidates stay hidden. SVG
 
 The first stage repeats a size on at least one adjacent pair. Its circles stay within the five largest sizes, even after turn corrections. Later stages can use the smallest size for new circles. Each circle snapped to a center line in stage two has a strictly smaller radius than the next circle along the outline. An open slot can also use a separate bridge radius.
 
-The `golden` and `supergolden` series use bases B of 1.272 and 1.2106. Let S be the sum of the six requested indices, before any shift. The ordinary series uses `B ** (n / (66 / S))`. Its `primary-` counterpart uses `B ** ((p - 2) / (396 / S))`, where p is the prime at index n. Both start at 1. Larger sums increase the spacing between terms.
+The `--r-divisor` option sets D for the four exponential series. It leaves `natural` and `prime` unchanged.
 
-The default indices sum to 26. On the default 13×13 grid, the generator shifts all six indices by 12 for `golden`, giving radii from about 19.85 to 51.20 SVG units. The `--r-max-percent` target guides index selection. If the initial maximum already exceeds the target, the generator keeps the original indices and sizes. Use `--r-scale 0.5` to halve all radii after selection.
+- `mean-gap` (default) averages the five gaps between the requested indices. For `0 1 3 5 7 10`, the gaps are 1, 2, 2, 2 and 3, so D = 2.
+- `66-over-sum` divides 66 by the sum of the requested indices before any shift. With the same indices, D = 66 / 26 ≈ 2.5385.
 
-For divisors of 2 and 12, try `--r-ratio-array "0 2 4 7 9 11"`. The indices sum to 33.
+For `golden` and `supergolden`, the multiplier at index n is `B ** (n / D)`, with B = 1.272 or 1.2106. With `mean-gap`, changing the gaps redistributes the intermediate sizes while keeping the largest radius `B ** 5` times the smallest. The `primary-` variants use `B ** ((p - 2) / (6 * D))`, where p is the prime at index n, starting with 2 at index 0. Their range varies with the prime gaps.
 
-The SVG metadata records the requested indices in `ratioArray`, the target in `maxRPercent`, and the six multipliers in `radiusRatios`. Multiply each by `radiusUnit` to recover the corresponding radius.
+On the default 13×13 grid, the generator shifts all six indices by 7 for `golden`, giving radii from about 14.77 to 49.19 SVG units. The `--r-max-percent` target guides index selection. If the initial maximum already exceeds the target, the generator keeps the original indices and sizes. Use `--r-scale 0.5` to halve all radii after selection.
+
+The SVG metadata records the requested indices in `ratioArray`, the selected mode in `ratioDivisor`, the target in `maxRPercent`, and the six multipliers in `radiusRatios`. Multiply each by `radiusUnit` to recover the corresponding radius.
 
 Only the bridge of an open slot can use a radius outside the six selected sizes. Adaptive placement can draw its radius from earlier entries in the series. In `center` and `rectangle` modes its diameter equals the gap between the wall and the edge.
 
@@ -75,7 +79,7 @@ A closed slot cuts a hole in the glyph. An open slot curves toward the next circ
 
 ```sh
 python3 gen-xylemical-svg --seed 0 --slot-prob 100 --bump-prob 0 --slot-snap-type center --guides
-python3 gen-xylemical-svg --seed 7 --slot-type open --slot-prob 100 --bump-prob 100 --guides
+python3 gen-xylemical-svg --seed 1 --slot-type open --slot-prob 100 --bump-prob 100 --guides
 ```
 
 The default `adaptive` mode sets slot depth from a sampled bridge diameter plus the radius of the rounded end. Use `--slot-snap-type center` to align the tip of that end with the target or `rectangle` to align a corner of the slot’s bounding rectangle.
