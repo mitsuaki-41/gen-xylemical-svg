@@ -12,7 +12,7 @@ from gen_xylemical_svg.geometry import (
     common_tangent, contains_point, intersects, strictly_encloses,
 )
 from gen_xylemical_svg.layout import (
-    CARDINALS, RATIO_TYPES, SLOT_SNAP_TYPES, SNAP_TYPES, Grid, Layout, _adaptive_radii,
+    CARDINALS, RATIO_TYPES, SLOT_SNAP_TYPES, SNAP_TYPES, Grid, Layout, _bridge_radius_candidates,
     _cutout, _draw_pairs, _exposed_indices, _ratio_series, _sample_sites,
     _supplement, _try_snap, generate, snap,
 )
@@ -375,16 +375,16 @@ class GeometryTests(unittest.TestCase):
                 self.assert_tangent_cutout(glyph, inner)
         self.assertEqual(features, {"bump", "cutout"})
 
-    def test_adaptive_radius_neighbors(self):
+    def test_diameter_radius_neighbors(self):
         radii = (1, 2, 3, 4, 5)
         # Diameter 6 is equal to the cap radius, so the base radius is 2.
-        trials = [_adaptive_radii(radii, 6, Random(seed)) for seed in range(20)]
+        trials = [_bridge_radius_candidates(radii, 6, Random(seed)) for seed in range(20)]
         self.assertTrue(all(sorted(trial) == [1, 2, 3] for trial in trials))
         self.assertEqual({trial[0] for trial in trials}, {1, 2, 3})
-        self.assertEqual(sorted(_adaptive_radii(radii, 3, Random(0))), [1, 2])
-        self.assertEqual(_adaptive_radii(radii, 2, Random(0)), [])
+        self.assertEqual(sorted(_bridge_radius_candidates(radii, 3, Random(0))), [1, 2])
+        self.assertEqual(_bridge_radius_candidates(radii, 2, Random(0)), [])
 
-    def adaptive_depth(self, grid, slot, cap_radius):
+    def diameter_depth(self, grid, slot, cap_radius):
         radii = grid.bridge_radii
         base = max(i for i, r in enumerate(radii) if 2 * r < cap_radius)
         self.assertLessEqual(abs(radii.index(slot.bridge_radius) - base), 1)
@@ -393,9 +393,9 @@ class GeometryTests(unittest.TestCase):
         self.assertAlmostEqual((slot.contact - slot.perpendicular.start).dot(normal), diameter)
         return diameter + cap_radius
 
-    def test_adaptive_closed_slot(self):
+    def test_diameter_closed_slot(self):
         for kind, direction in product(("square", "triangle"), ("cw", "ccw")):
-            grid = Grid(kind=kind, slot_snap_type="adaptive")
+            grid = Grid(kind=kind, slot_snap_type="diameter")
             glyph = generate(grid, 24, .62, 1, direction, slot_prob=1)
             self.assertIsNotNone(glyph.cutout)
             self.assert_tangent_cutout(glyph, decode_path(path_data(glyph.cutout.path)))
@@ -490,12 +490,12 @@ class GeometryTests(unittest.TestCase):
                 self.assertIn(slot.radius_source, (i, j))
                 self.assertIn(slot.perpendicular.start, (ref.start, ref.end))
                 depth = glyph.pegs[slot.radius_source].radius
-                if mode == "adaptive":
+                if mode == "diameter":
                     self.assertEqual(bridge.circle.radius, slot.bridge_radius)
-                    depth = self.adaptive_depth(grid, slot, cap.circle.radius)
+                    depth = self.diameter_depth(grid, slot, cap.circle.radius)
                 target = slot.perpendicular.start + normal * depth
                 self.assertLess((target - slot.perpendicular.end).length(), 1e-8)
-                tip = target + normal * cap.circle.radius if mode == "rectangle" else target
+                tip = target + normal * cap.circle.radius if mode == "corner" else target
                 self.assertLess((tip - slot.tip).length(), 1e-8)
                 self.assertTrue(any((s.end - tip).length() < 1e-7 for s in ring))
                 self.assertTrue(set(slot.indices).isdisjoint(glyph.foundation))
@@ -510,10 +510,10 @@ class GeometryTests(unittest.TestCase):
 
     def test_open_slot_bend_uses_depth_source_when_target_radius_differs(self):
         for series, mode, seed, source, expected in (
-                ("golden", "center", 4, 1.272 ** 9, 1.272 ** 8),
-                ("supergolden", "center", 4, 1.2106 ** 10, 1.2106 ** 9),
-                ("natural", "center", 1, 6, 5),
-                ("prime", "center", 7, 5, 3)):
+                ("golden", "tip", 4, 1.272 ** 9, 1.272 ** 8),
+                ("supergolden", "tip", 4, 1.2106 ** 10, 1.2106 ** 9),
+                ("natural", "tip", 1, 6, 5),
+                ("prime", "tip", 7, 5, 3)):
             with self.subTest(series=series):
                 make_grid = two_step_grid if series in ("golden", "supergolden") else consecutive_grid
                 grid = make_grid(slot_type="open", slot_snap_type=mode, r_ratio_type=series,
@@ -526,9 +526,9 @@ class GeometryTests(unittest.TestCase):
                 self.assertEqual(glyph.pegs[slot.outer_bend].radius, expected * grid.radius)
 
     def test_open_slot_preserves_tip_and_center_spacing_at_seam(self):
-        grid = two_step_grid(20, 10, slot_type="open", slot_snap_type="center", max_r_percent=25)
+        grid = two_step_grid(20, 10, slot_type="open", slot_snap_type="tip", max_r_percent=25)
         seed = 395
-        closed = generate(two_step_grid(20, 10, slot_snap_type="center", max_r_percent=25),
+        closed = generate(two_step_grid(20, 10, slot_snap_type="tip", max_r_percent=25),
                           4.5, .36, seed, slot_prob=1, bump_prob=0).cutout
         # Keep the same sites for the comparison before and after insertion.
         base = generate(grid, 4.5, .36, seed, slot_prob=0, bump_prob=0)
@@ -579,13 +579,13 @@ class GeometryTests(unittest.TestCase):
         inward = u.perp() * (CW if winding > 0 else CCW)
         self.assertIn(hole.radius_source, (i, j))
         offset = layout.pegs[hole.radius_source].radius
-        if layout.grid.slot_snap_type == "adaptive":
-            offset = self.adaptive_depth(layout.grid, hole, hole.pegs[0].radius)
+        if layout.grid.slot_snap_type == "diameter":
+            offset = self.diameter_depth(layout.grid, hole, hole.pegs[0].radius)
         origin = hole.perpendicular.start
         self.assertIn(origin, (tangent.start, tangent.end))
         target = origin + inward * offset
         self.assertLess((hole.perpendicular.end - target).length(), 1e-8)
-        rectangle = layout.grid.slot_snap_type == "rectangle"
+        snap_corner = layout.grid.slot_snap_type == "corner"
         c, d = hole.pegs
         self.assertEqual(c.radius, d.radius)
         self.assertIn(round((d.center - c.center).dot(u) / length, 10), (.38, .24))
@@ -600,7 +600,7 @@ class GeometryTests(unittest.TestCase):
         self.assertGreaterEqual((low - tangent.start).dot(u), -1e-8)
         self.assertLessEqual((high - tangent.end).dot(u), 1e-8)
         self.assertAlmostEqual((tip - target).dot(u), 0)
-        if rectangle:
+        if snap_corner:
             self.assertAlmostEqual((contact - target).length(), c.radius)
             self.assertAlmostEqual((contact - target).dot(tip - target), 0)
             self.assertAlmostEqual((tip - target).dot(inward), c.radius)
@@ -616,7 +616,7 @@ class GeometryTests(unittest.TestCase):
         mean = sum(layout.pegs[k].radius for k in layout.foundation) / len(layout.foundation)
         for peg in hole.pegs:
             self.assertLessEqual(peg.radius, mean)
-            self.assertAlmostEqual((peg.center - tangent.start).dot(inward), offset + (peg.radius if rectangle else 0))
+            self.assertAlmostEqual((peg.center - tangent.start).dot(inward), offset + (peg.radius if snap_corner else 0))
             self.assertTrue(contains_point(layout.path, peg.center))
             self.assertTrue(contains_point(inner, peg.center))
         for ref in layout.line_snaps:
@@ -626,7 +626,7 @@ class GeometryTests(unittest.TestCase):
 
     def test_cutout_uses_tangent_length_both_endpoints_and_windings(self):
         pegs = [Circle(Vec(0, 0), 50), Circle(Vec(270, 90), 80)]
-        for turn, mode in product((CW, CCW), ("rectangle", "center")):
+        for turn, mode in product((CW, CCW), ("corner", "tip")):
             endpoints, sources, ratios = set(), set(), set()
             for seed in range(24):
                 layout = Layout(Grid(slot_snap_type=mode), pegs, build_ring(pegs, [turn, turn]))
@@ -643,7 +643,7 @@ class GeometryTests(unittest.TestCase):
             self.assertEqual(ratios, {.38, .24})
 
     def test_anchor_rotates_with_the_cutout(self):
-        for end, mode in product((Vec(300, 0), Vec(0, 300), Vec(180, 240)), ("rectangle", "center")):
+        for end, mode in product((Vec(300, 0), Vec(0, 300), Vec(180, 240)), ("corner", "tip")):
             with self.subTest(end=end, mode=mode):
                 pegs = [Circle(Vec(0, 0), 60), Circle(end, 60)]
                 layout = Layout(Grid(slot_snap_type=mode), pegs, build_ring(pegs, [CW, CW]))
@@ -654,7 +654,7 @@ class GeometryTests(unittest.TestCase):
     def test_cutout_tangent_guides_and_metadata(self):
         seed = 2
         for kind in ("square", "triangle"):
-            grid = Grid(kind=kind, snap_type="center", slot_snap_type="rectangle")
+            grid = Grid(kind=kind, snap_type="center", slot_snap_type="corner")
             glyph = generate(grid, 24, .38, seed, "cw", slot_prob=1, bump_prob=.4)
             hole = glyph.cutout
             self.assertIsNotNone(hole)
@@ -767,7 +767,7 @@ class LayoutTests(unittest.TestCase):
             snap(Vec(1, 1), 2, Vec(.6, .8))
         self.assertEqual(Grid().r_ratio_type, "golden")
         self.assertEqual(Grid().snap_type, "center")
-        self.assertEqual(Grid().slot_snap_type, "adaptive")
+        self.assertEqual(Grid().slot_snap_type, "diameter")
         with self.assertRaises(ValueError):
             Grid(slot_snap_type="invalid")
         self.assertEqual(Grid().r_type, "grid-perfect")
@@ -924,7 +924,7 @@ class LayoutTests(unittest.TestCase):
             allowed = set(grid.radii)
             for i, peg in enumerate(glyph.pegs):
                 if glyph.open_slot and i == glyph.open_slot.inner_bend:
-                    if mode == "adaptive":
+                    if mode == "diameter":
                         self.assertIn(peg.radius, grid.bridge_radii)
                         self.assertLess(peg.radius, min(allowed))
                 else:

@@ -71,8 +71,8 @@ def parser() -> argparse.ArgumentParser:
     cli.add_argument("--slot-type", choices=SLOT_TYPES, default=Grid.slot_type,
                      help="Enclosed cutout, open channel tangent to the next peg, or seeded choice")
     cli.add_argument("--slot-snap-type", choices=SLOT_SNAP_TYPES, default=Grid.slot_snap_type,
-                     help="Snap the tip (center), the bounding corner (rectangle), or set depth "
-                          "from a sampled bridge diameter (adaptive)")
+                     help="Align the slot tip or a bounding box corner, or set depth "
+                          "from a sampled bridge diameter")
     cli.add_argument("--grid-step", type=float, default=18, help="Neighbor spacing")
     cli.add_argument("--r-max-percent", "--max-r-percent", dest="max_r_percent",
                      type=_percentage, default=Grid.max_r_percent, metavar="PERCENT",

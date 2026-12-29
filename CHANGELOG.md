@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Renamed the `--slot-snap-type` values from `center`, `rectangle`, and `adaptive` to `tip`, `corner`, and `diameter`, respectively. The default is now called `diameter`. SVG metadata uses the new names in `slotSnapType`. Slot geometry is unchanged.
+
 ## 0.3.2 — 2026-12-29
 
 - Changed the default `--r-divisor` to `chromatic`. A 12-step cycle with six intervals gives D = 2. The default array produces the same radii as in 0.3.1. Use `mean-gap` to retain the previous behavior for custom arrays.

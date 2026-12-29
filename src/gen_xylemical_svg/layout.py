@@ -96,7 +96,7 @@ def ratio_set(kind: str, span: float, max_r_percent: float = DEFAULT_MAX_R_PERCE
 
 CARDINALS = (Vec(0, -1), Vec(0, 1), Vec(-1, 0), Vec(1, 0))
 SNAP_TYPES = ("center", "edge", "horizontal-edge", "vertical-edge")
-SLOT_SNAP_TYPES = ("rectangle", "center", "adaptive")
+SLOT_SNAP_TYPES = ("tip", "corner", "diameter")
 SLOT_TYPES = ("closed", "open", "random")
 OPEN_SLOT_PEG_COUNT = 3
 DEFAULT_SLOT_PERCENT = 38
@@ -113,7 +113,7 @@ class Grid:
     r_type: str = "grid-perfect"
     r_ratio_type: str = "golden"
     snap_type: str = "center"
-    slot_snap_type: str = "adaptive"
+    slot_snap_type: str = "diameter"
     slot_type: str = "closed"
     max_r_percent: float = DEFAULT_MAX_R_PERCENT
     r_ratio_array: tuple[int, ...] = DEFAULT_RATIO_ARRAY
@@ -170,7 +170,7 @@ class Grid:
 
     @cached_property
     def bridge_radii(self) -> tuple[float, ...]:
-        """Include smaller series entries for the adaptive bridge only."""
+        """Include smaller series entries for the bridge in diameter mode."""
         series = _ratio_series(self.r_ratio_type, self.r_ratio_array, self.r_divisor)
         smaller = takewhile(lambda k: k < self.ratios[0], series)
         return tuple(self.radius * k for k in smaller) + self.radii
@@ -807,7 +807,7 @@ def generate(grid: Grid, density: float, prob: float, seed: int,
     return layout
 
 
-def _adaptive_radii(radii: tuple[float, ...], cap_radius: float, rng: Random) -> list[float]:
+def _bridge_radius_candidates(radii: tuple[float, ...], cap_radius: float, rng: Random) -> list[float]:
     """Shuffle the largest diameter below the cap radius and its immediate neighbors."""
     level = next((i for i in reversed(range(len(radii))) if 2 * radii[i] < cap_radius), None)
     if level is None:
@@ -824,8 +824,8 @@ def _slot_candidates(layout: Layout, rng: Random) -> Iterator[tuple[SlotAnchor, 
     base_mean = sum(pegs[i].radius for i in indices) / len(indices)
     mean = min(base_mean, sum(c.radius for c in pegs) / len(pegs))
     grid = layout.grid
-    rectangle = grid.slot_snap_type == "rectangle"
-    adaptive = grid.slot_snap_type == "adaptive"
+    snap_corner = grid.slot_snap_type == "corner"
+    sample_diameter = grid.slot_snap_type == "diameter"
     radii = grid.radii
     sizes = [r for r in reversed(radii) if r <= .7 * mean]
     outer_turn = layout.outer_turn
@@ -867,18 +867,19 @@ def _slot_candidates(layout: Layout, rng: Random) -> Iterator[tuple[SlotAnchor, 
                 if spacing + 2 * radius > length:
                     continue
                 clearance = max(.68 * grid.step, .6 * radius)
-                bridges = _adaptive_radii(grid.bridge_radii, radius, rng) if adaptive else [None]
+                bridges = (_bridge_radius_candidates(grid.bridge_radii, radius, rng)
+                           if sample_diameter else [None])
                 for bridge in bridges:
                     depth = offset if bridge is None else 2 * bridge + radius
-                    axis_offset = depth + radius if rectangle else depth
+                    axis_offset = depth + radius if snap_corner else depth
                     if clearance >= axis_offset - radius:
                         continue
                     if any(abs(axis_offset - value) <= grid.step * EPS for value in occupied):
                         continue
                     target = origin + inward * depth
-                    tip = target + inward * radius if rectangle else target
+                    tip = target + inward * radius if snap_corner else target
                     near = tip + along * radius
-                    contact = target + along * radius if rectangle else near - inward * radius
+                    contact = target + along * radius if snap_corner else near - inward * radius
                     if bridge is None:
                         bridge = (contact - origin).dot(inward) / 2
                     anchor = SlotAnchor((i, j), source, Line(origin, target), tip, contact, bridge)

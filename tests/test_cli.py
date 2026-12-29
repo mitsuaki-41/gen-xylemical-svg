@@ -39,7 +39,7 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(opts.slot_prob, 38)
         self.assertEqual(opts.bump_prob, 62)
         self.assertEqual(opts.snap_type, "center")
-        self.assertEqual(opts.slot_snap_type, "adaptive")
+        self.assertEqual(opts.slot_snap_type, "diameter")
         self.assertEqual(opts.slot_type, "closed")
 
     def test_guides_omit_unused_candidates(self):
@@ -218,18 +218,18 @@ class CommandTests(unittest.TestCase):
                 self.assertEqual(path.get("d").count("Z"), 1)
                 self.assertEqual(path.get("fill"), "none")
 
-    def test_adaptive_outline_and_guides(self):
+    def test_diameter_outline_and_guides(self):
         with tempfile.TemporaryDirectory() as temp:
             args = ["--seed", "1", "--density", "24", "--slot-prob", "100", "--bump-prob", "100", "--slot-type", "open",
-                    "--r-ratio-array", "0 2 4 6 8 10", "--slot-snap-type", "adaptive", "--guides", "--stroke", "--unfill"]
-            out = Path(temp) / "adaptive.svg"
+                    "--r-ratio-array", "0 2 4 6 8 10", "--slot-snap-type", "diameter", "--guides", "--stroke", "--unfill"]
+            out = Path(temp) / "diameter.svg"
             self.run_cli("gen-xylemical-svg", *args, "-o", out)
             other = Path(temp) / "repeat.svg"
             self.run_cli("-m", "gen_xylemical_svg", *args, "-o", other)
             self.assertEqual(out.read_bytes(), other.read_bytes())
             root = ET.parse(out)
             meta = root.find("{*}metadata")
-            self.assertEqual(meta.get("slotSnapType"), "adaptive")
+            self.assertEqual(meta.get("slotSnapType"), "diameter")
             self.assertEqual(meta.get("cutoutSnap"), "tip")
             bridge = root.find(".//*[@id='slot-inner-bend']")
             self.assertEqual(meta.get("slotBridgeRadius"), bridge.get("r"))
@@ -247,26 +247,30 @@ class CommandTests(unittest.TestCase):
                 return dest.read_bytes()
 
             default = run("default.svg")
-            self.assertEqual(default, run("adaptive.svg", "--snap-type", "center",
-                                          "--slot-snap-type", "adaptive"))
-            center = run("center.svg", "--slot-snap-type", "center")
-            rectangle = run("rectangle.svg", "--slot-snap-type", "rectangle")
+            self.assertEqual(default, run("diameter.svg", "--snap-type", "center",
+                                          "--slot-snap-type", "diameter"))
             paths = []
-            for svg, mode, anchor in ((center, "center", "tip"), (rectangle, "rectangle", "corner")):
+            for mode in ("tip", "corner"):
+                svg = run(f"{mode}.svg", "--slot-snap-type", mode)
                 root = ET.fromstring(svg)
                 meta = root.find("{*}metadata")
                 self.assertEqual(meta.get("slotSnapType"), mode)
-                self.assertEqual(meta.get("cutoutSnap"), anchor)
-                mark = root.find(f".//*[@id='cutout-{anchor}']")
+                self.assertEqual(meta.get("cutoutSnap"), mode)
+                mark = root.find(f".//*[@id='cutout-{mode}']")
                 for axis in ("X", "Y"):
                     self.assertEqual(mark.get("c" + axis.lower()), meta.get("cutout" + axis))
-                    if anchor == "tip":
+                    if mode == "tip":
                         self.assertEqual(meta.get("cutoutTip" + axis), meta.get("cutout" + axis))
-                if anchor == "tip":
+                if mode == "tip":
                     self.assertIsNone(root.find(".//*[@id='cutout-tip-line']"))
                 paths.append(root.find(".//{*}path").get("d").split(" Z M "))
             self.assertEqual(paths[0][0], paths[1][0])
             self.assertNotEqual(paths[0][1], paths[1][1])
+
+    def test_reject_old_slot_snap_names(self):
+        for mode in ("center", "rectangle", "adaptive"):
+            with self.subTest(mode=mode), redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                parser().parse_args(["--slot-snap-type", mode])
 
     def test_default_and_explicit_rotation(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -41,7 +41,7 @@ The six entries in `--r-ratio-array` are strictly increasing nonnegative indices
 
 Measure the span as the smaller of (columns − 1) × horizontal pitch and (rows − 1) × G. Turn corrections and slot bends move down one selected level, skipping omitted terms.
 
-The four exponential series use the divisor D selected by `--r-divisor`. Compute it from the requested indices before applying k. Adaptive slot bridges use the same D for earlier terms.
+The four exponential series use the divisor D selected by `--r-divisor`. Compute it from the requested indices before applying k. In `diameter` mode, slot bridges use the same D for earlier terms.
 
 Let g be the five positive differences between adjacent indices.
 
@@ -64,7 +64,7 @@ Let n be the zero-based series index and p the corresponding prime in 2, 3, 5, 7
 
 The default indices give D = 2 and 6D = 12 in both `chromatic` and `mean-gap`. With `mean-gap`, the exponent difference between the largest and smallest selected terms in each ordinary exponential series is always `(indices[-1] - indices[0]) / D = 5`. In each primary series, p = 2 gives a multiplier of 1 and a prime gap of 6 gives the same ratio as one ordinary index step. Uneven prime gaps make the overall range variable.
 
-If the largest unshifted radius already exceeds the target, the shift stays at zero. All six series use the grid’s base radius, including `--r-scale`, for both the selected terms and earlier adaptive bridge terms. The CLI also accepts `--ratio-type` and `--max-r-percent` as aliases for `--r-ratio-type` and `--r-max-percent`.
+If the largest unshifted radius already exceeds the target, the shift stays at zero. All six series use the grid’s base radius, including `--r-scale`, for both the selected terms and earlier bridge terms in `diameter` mode. The CLI also accepts `--ratio-type` and `--max-r-percent` as aliases for `--r-ratio-type` and `--r-max-percent`.
 
 Density must be greater than 0 and at most 100. Sample `floor(cols × rows × density / 100 + 0.5)` distinct sites. A 13×13 grid gives 25 sites at the CLI default of 15% and 4 at 2.5%. At least two sites are required. The same count sets the budget for the contour, including later snaps, bumps, and slots. Turn corrections can exceed the budget.
 
@@ -113,7 +113,7 @@ After correction and again after adding a bump, check the whole loop. An interio
 With seed 31 and the settings below, the correction reduces the multiplier for circles 3 and 4 from 11 to 5. Circle 4 sits 38% of the distance from 3 to 5.
 
 ```sh
-python3 gen-xylemical-svg --grid-size 17x17 --density 24 --r-max-percent 25 --guides --cross-prob 24 --grid-type triangle --r-ratio-type prime --r-ratio-array "0 1 2 3 4 5" --seed 31 --rotation-direction cw --snap-type center --slot-snap-type rectangle --slot-prob 65 --bump-prob 40
+python3 gen-xylemical-svg --grid-size 17x17 --density 24 --r-max-percent 25 --guides --cross-prob 24 --grid-type triangle --r-ratio-type prime --r-ratio-array "0 1 2 3 4 5" --seed 31 --rotation-direction cw --snap-type center --slot-snap-type corner --slot-prob 65 --bump-prob 40
 ```
 
 ### Fit a bump to a stage-two snap
@@ -134,17 +134,17 @@ After at least one successful snap, the generator tries a bump with probability 
 
 The default `closed` mode fits a separate inner contour. In `open` mode the channel becomes part of the outer contour. In `random` mode the seeded generator shuffles the two types and accepts the first one that fits. A failed placement leaves the existing outline intact.
 
-Both types use a reference tangent of length L. Skip pairs already used for a snap and check parallel snap lines for conflicts. Choose either endpoint of the edge and a radius r from either adjacent circle. In center and rectangle modes, move inward by r along the normal to obtain target P. Let h be the radius of the semicircular end.
+Both types use a reference tangent of length L. Skip pairs already used for a snap and check parallel snap lines for conflicts. Choose either endpoint of the edge and a radius r from either adjacent circle. In `tip` and `corner` modes, move inward by r along the normal to obtain target P. Let h be the radius of the semicircular end.
 
 | `--slot-snap-type` | Point aligned with P | Distance from outer tangent to slot axis |
 | --- | --- | --- |
-| `center` | Longitudinal tip of the near semicircle | r |
-| `rectangle` | Near corner of the oriented bounding rectangle | r + h |
-| `adaptive` (default) | Longitudinal tip at the sampled depth | 2b + h |
+| `tip` | Longitudinal tip of the near semicircle | r |
+| `corner` | Near corner of the oriented bounding rectangle | r + h |
+| `diameter` (default) | Longitudinal tip at the sampled depth | 2b + h |
 
-In `center` and `adaptive` modes the tip coincides with P. In `rectangle` mode the extended side meets the perpendicular through the tip at P. In all modes the semicircle center lies h from the tip along the slot axis.
+In `tip` and `diameter` modes the tip coincides with P. In `corner` mode the extended side meets the perpendicular through the tip at P. In all modes the semicircle center lies h from the tip along the slot axis.
 
-Only the bridge radius can fall outside the six levels. For `adaptive`, include all smaller terms of the original series. Find the largest radius b in the series with 2b < h. Shuffle that entry and its immediate neighbors with the seeded generator. Omit missing neighbors and skip this cap if no base entry qualifies. The upper neighbor may have a diameter equal to or greater than h. For each selected radius, try a tip depth of 2b + h. Apply the usual clearance and intersection checks. An open slot uses the selected radius directly for the bridge. A closed slot uses the same depth without adding a circle to the path. The selected outer radius r still sets the bend size for open slots.
+Only the bridge radius can fall outside the six levels. For `diameter`, include all smaller terms of the original series. Find the largest radius b in the series with 2b < h. Shuffle that entry and its immediate neighbors with the seeded generator. Omit missing neighbors and skip this cap if no base entry qualifies. The upper neighbor may have a diameter equal to or greater than h. For each selected radius, try a tip depth of 2b + h. Apply the usual clearance and intersection checks. An open slot uses the selected radius directly for the bridge. A closed slot uses the same depth without adding a circle to the path. The selected outer radius r still sets the bend size for open slots.
 
 ### Closed slot
 
@@ -184,7 +184,7 @@ The `--guides` flag adds a separate `guides` group alongside `body`. The `center
 | Red | Contacts between contour arcs and straight tangents |
 | Pink | Correction circles C |
 | Green | The bump approach, shoulder E, tip D, and their contact. C retains its orange snap color. |
-| Purple | Slot geometry. The dashed normal ends at the large ring P. In `center` mode P marks the tip. In `rectangle` mode a smaller ring marks the tip and a short line extends the slot side to P. A dashed line across an open mouth marks the removed edge. |
+| Purple | Slot geometry. The dashed normal ends at the large ring P. In `tip` and `diameter` modes P marks the tip. In `corner` mode a smaller ring marks the tip and a short line extends the slot side to P. A dashed line across an open mouth marks the removed edge. |
 
 Stage 1 stores each retained circle and its grid point in foundation order. The renderer matches these records to the final circle indices after all insertions. Only reduced circles appear in the `original-pegs` group, with IDs `original-peg-i` and `original-snap-i`. They extend the guided viewBox as needed and do not affect the active circle count, center lines, or path.
 
@@ -213,7 +213,7 @@ Circle indices start at zero in the order of the `pegs` layer. Changing traversa
 | `slotInnerBend`, `slotCap` | Indices of the violet semicircular bridge and the rounded end of the slot. |
 | `slotOuterBend`, `slotTarget` | Indices of the magenta bend and the existing circle it touches via the outgoing tangent. |
 | `slotAngle` | Interior angle of the open slot in degrees. |
-| `slotBridgeRadius` | Selected radius b in adaptive mode. The violet `slot-bridge-diameter` guide spans 2b. |
+| `slotBridgeRadius` | Selected radius b in `diameter` mode. The violet `slot-bridge-diameter` guide spans 2b. |
 | `cutoutSnap` | Actual target on the slot, `tip` or `corner` |
 | `cutoutX`, `cutoutY` | Target P |
 | `cutoutTipX`, `cutoutTipY` | Semicircle tip |

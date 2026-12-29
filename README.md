@@ -35,7 +35,7 @@ Files go to `output/xylemical-<seed>.svg` by default. **Existing files are prese
 | `--grid-size`, `--grid-type`, `--grid-step` | `13x13`, `square`, `18` | Set columns × rows, lattice (`square` or `triangle`), and spacing. |
 | `--density` | `15` | Percentage of grid points sampled for initial circles. |
 | `--snap-type` | `center` | Snap initial circle centers to grid points. Other choices are `horizontal-edge` (left/right), `vertical-edge` (top/bottom), and `edge` (both axes). |
-| `--slot-snap-type` | `adaptive` | Snap the tip (`center`), the bounding corner (`rectangle`), or set depth from a sampled circle diameter (`adaptive`). |
+| `--slot-snap-type` | `diameter` | Align the rounded end (`tip`) or a bounding box corner (`corner`), or set depth from a sampled bridge diameter (`diameter`). |
 | `--r-max-percent` | `24` | Target the largest radius as a percentage of the shorter grid span. Accepts numbers greater than 0 and up to 100. |
 | `--r-type`, `--r-scale` | `grid-perfect`, `1.0` | Choose the base radius formula (`grid-perfect` or `area-equivalence`) and scale. |
 | `--r-ratio-type` | `golden` | Choose `golden`, `supergolden`, `primary-golden`, `primary-supergolden`, `natural`, or `prime`. |
@@ -78,18 +78,18 @@ On the default 13×13 grid, the generator shifts all six indices by 7 for `golde
 
 The SVG metadata records the requested indices in `ratioArray`, the selected mode in `ratioDivisor`, the target in `maxRPercent`, and the six multipliers in `radiusRatios`. Multiply each by `radiusUnit` to recover the corresponding radius.
 
-Only the bridge of an open slot can use a radius outside the six selected sizes. Adaptive placement can draw its radius from earlier entries in the series. In `center` and `rectangle` modes its diameter equals the gap between the wall and the edge.
+Only the bridge of an open slot can use a radius outside the six selected sizes. In `diameter` mode, the bridge radius can come from earlier entries in the series. In `tip` and `corner` modes its diameter equals the gap between the wall and the edge.
 
 ## Slots, bumps, and guides
 
 A closed slot cuts a hole in the glyph. An open slot curves toward the next circle on the outline. A bump adds two rounded arcs before a concave arc. These commands generate a closed slot and an open slot with a bump.
 
 ```sh
-python3 gen-xylemical-svg --seed 0 --slot-prob 100 --bump-prob 0 --slot-snap-type center --guides
+python3 gen-xylemical-svg --seed 0 --slot-prob 100 --bump-prob 0 --slot-snap-type tip --guides
 python3 gen-xylemical-svg --seed 1 --slot-type open --slot-prob 100 --bump-prob 100 --guides
 ```
 
-The default `adaptive` mode sets slot depth from a sampled bridge diameter plus the radius of the rounded end. Use `--slot-snap-type center` to align the tip of that end with the target or `rectangle` to align a corner of the slot’s bounding rectangle.
+The default `diameter` mode sets slot depth from a sampled bridge diameter plus the radius of the rounded end. Use `--slot-snap-type tip` to align the tip of that end with the target or `--slot-snap-type corner` to align a corner of the slot’s bounding rectangle.
 
 With `--guides`, orange lines show the circle pairs used for notches, a purple axis shows the slot direction, and green arcs mark a bump. Dashed blue circles show the original sizes of circles that shrank during construction. Use `--unfill --guides` to display only the guides.
 

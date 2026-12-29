@@ -81,14 +81,14 @@ def _guides(svg: ET.Element, layout: Layout, marker: float) -> None:
         normal.set("id", "cutout-normal")
         normal.set("stroke-dasharray", number(step * .18))
         target = slot.perpendicular.end
-        if layout.grid.slot_snap_type == "rectangle":
+        if layout.grid.slot_snap_type == "corner":
             line(construction, Line(target, slot.contact)).set("id", "cutout-side-extension")
             circle(construction, target, marker * 1.5).set("id", "cutout-corner")
             line(construction, Line(target, slot.tip)).set("id", "cutout-tip-line")
             circle(construction, slot.tip, marker * .7).set("id", "cutout-tip")
         else:
             circle(construction, slot.tip, marker * 1.5).set("id", "cutout-tip")
-        if layout.grid.slot_snap_type == "adaptive":
+        if layout.grid.slot_snap_type == "diameter":
             origin = slot.perpendicular.start
             wall = origin + slot.perpendicular.tangent(origin) * (2 * slot.bridge_radius)
             diameter = line(construction, Line(origin, wall))
@@ -212,14 +212,14 @@ def render_svg(layout: Layout, seed: int, margin: float = 18,
                                slotTarget=str(opening.target), slotAngle=number(degrees(pi - bend.span)))
     if slot:
         i, j = slot.anchors
-        if grid.slot_snap_type == "adaptive":
+        if grid.slot_snap_type == "diameter":
             metadata.set("slotBridgeRadius", number(slot.bridge_radius))
         reference = layout.open_slot.reference if layout.open_slot else layout.edge(i)
         normal = slot.perpendicular
         metadata.attrib.update(cutoutStart=str(i), cutoutEnd=str(j),
                                cutoutRadiusSource=str(slot.radius_source),
                                cutoutEndpoint="start" if normal.start == reference.start else "end",
-                               cutoutSnap="corner" if grid.slot_snap_type == "rectangle" else "tip",
+                               cutoutSnap="corner" if grid.slot_snap_type == "corner" else "tip",
                                cutoutX=number(normal.end.x), cutoutY=number(normal.end.y),
                                cutoutTipX=number(slot.tip.x), cutoutTipY=number(slot.tip.y))
     if layout.cutout:
