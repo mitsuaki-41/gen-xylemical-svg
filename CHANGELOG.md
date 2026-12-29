@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.3 — 2026-12-29
 
 - Renamed the `--slot-snap-type` values from `center`, `rectangle`, and `adaptive` to `tip`, `corner`, and `diameter`, respectively. The default is now called `diameter`. SVG metadata uses the new names in `slotSnapType`. Slot geometry is unchanged.
 
