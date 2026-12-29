@@ -18,10 +18,9 @@ DEFAULT_MAX_R_PERCENT = 24
 DEFAULT_RATIO_ARRAY = (0, 1, 3, 5, 7, 10)
 GRID_TYPES = ("square", "triangle")
 _BASES = {"golden": 1.272, "supergolden": 1.2106}
-_GEOMETRIC = {name: sqrt(base) for name, base in _BASES.items()}
-# Six exponent units in a primary series span one geometric step.
-_PRIMARY = {f"primary-{name}": step ** (1 / 6) for name, step in _GEOMETRIC.items()}
-RATIO_TYPES = (*_GEOMETRIC, *_PRIMARY, "natural", "prime")
+_INDEX_SUM = sum(range(12))  # 0 + 1 + ... + 11 = 66
+_PRIMARY = {f"primary-{name}": base for name, base in _BASES.items()}
+RATIO_TYPES = (*_BASES, *_PRIMARY, "natural", "prime")
 
 
 def _primes() -> Iterator[int]:
@@ -36,18 +35,22 @@ def _primes() -> Iterator[int]:
                 yield n
 
 
-def _ratio_series(kind: str) -> Iterator[float]:
+def _ratio_series(kind: str, indices: tuple[int, ...] = DEFAULT_RATIO_ARRAY) -> Iterator[float]:
+    # Use the requested positions, before the grid-dependent index shift.
+    array_sum = sum(indices)
     if kind == "natural":
         yield from count(1)
     elif kind == "prime":
         yield from _primes()
     elif kind in _PRIMARY:
         base = _PRIMARY[kind]
-        # Anchor the first prime (2) at a multiplier of 1.
-        yield from (base ** (p - 2) for p in _primes())
+        # Six prime-exponent units span one ordinary step. Prime 2 starts at 1.
+        divisor = (_INDEX_SUM * 6) / array_sum
+        yield from (base ** ((p - 2) / divisor) for p in _primes())
     else:
-        base = _GEOMETRIC[kind]
-        yield from (base ** n for n in count())
+        base = _BASES[kind]
+        divisor = _INDEX_SUM / array_sum
+        yield from (base ** (n / divisor) for n in count())
 
 
 def _check_ratio_array(indices: tuple[int, ...]) -> None:
@@ -62,7 +65,7 @@ def ratio_set(kind: str, span: float, max_r_percent: float = DEFAULT_MAX_R_PERCE
     _check_ratio_array(indices)
     target = span * (max_r_percent / 100)
     levels: deque[float] = deque(maxlen=indices[-1] + 1)
-    for value in _ratio_series(kind):
+    for value in _ratio_series(kind, indices):
         if len(levels) == levels.maxlen and abs(value - target) >= abs(levels[-1] - target):
             break
         levels.append(value)
@@ -143,7 +146,8 @@ class Grid:
     @cached_property
     def bridge_radii(self) -> tuple[float, ...]:
         """Include smaller series entries for the adaptive bridge only."""
-        smaller = takewhile(lambda k: k < self.ratios[0], _ratio_series(self.r_ratio_type))
+        series = _ratio_series(self.r_ratio_type, self.r_ratio_array)
+        smaller = takewhile(lambda k: k < self.ratios[0], series)
         return tuple(self.radius * k for k in smaller) + self.radii
 
     def place(self, anchor: Vec, radius: float, extremum: Vec) -> Circle:

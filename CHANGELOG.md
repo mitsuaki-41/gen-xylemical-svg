@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0 — 2026-12-28
+
+- Derive the four exponential series from the sum S of the requested radius indices. The ordinary divisor is `66 / S` and the primary divisor is `396 / S`. The primary series still starts at prime 2 with a multiplier of 1.
+- Removed automatic shrinking when the initial radius selection exceeds `--r-max-percent`. The SVG records the grid base radius including `--r-scale` in `radiusUnit`.
+
 ## 0.2.0 — 2026-12-28
 
 - Changed the default `--density` from 24 to 15. A 13×13 grid now samples 25 sites by default.

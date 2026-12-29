@@ -176,7 +176,8 @@ def render_svg(layout: Layout, seed: int, margin: float = 18,
                              pegs=str(count), active=str(count), rType=grid.r_type,
                              ratioType=grid.r_ratio_type, snapType=grid.snap_type,
                              ratioArray=" ".join(map(str, grid.r_ratio_array)),
-                             maxRPercent=number(grid.max_r_percent), radiusRatios=" ".join(map(number, grid.ratios)),
+                             maxRPercent=number(grid.max_r_percent), radiusUnit=number(grid.radius),
+                             radiusRatios=" ".join(map(number, grid.ratios)),
                              slotSnapType=grid.slot_snap_type,
                              rotationDirection="cw" if layout.outer_turn == CW else "ccw")
     if layout.candidate_count:

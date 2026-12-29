@@ -59,13 +59,13 @@ Use `--guides` to inspect the chosen circles. Unused candidates stay hidden. SVG
 
 The first stage repeats a size on at least one adjacent pair. Its circles stay within the five largest sizes, even after turn corrections. Later stages can use the smallest size for new circles. Each circle snapped to a center line in stage two has a strictly smaller radius than the next circle along the outline. An open slot can also use a separate bridge radius.
 
-The `golden` and `supergolden` series use the square roots of 1.272 and 1.2106 as their step factors. The corresponding `primary-` series raise the twelfth roots of those values to the powers `p - 2`, where p runs through the primes 2, 3, 5, 7, 11, …. All four series start at a multiplier of 1 before index selection.
+The `golden` and `supergolden` series use bases B of 1.272 and 1.2106. Let S be the sum of the six requested indices, before any shift. The ordinary series uses `B ** (n / (66 / S))`. Its `primary-` counterpart uses `B ** ((p - 2) / (396 / S))`, where p is the prime at index n. Both start at 1. Larger sums increase the spacing between terms.
 
-Indices start at zero. The generator shifts all six indices together to bring the largest radius as close as possible to `--r-max-percent` of the shorter grid span. If the initial selection already exceeds the target, it stays in place.
+The default indices sum to 26. On the default 13×13 grid, the generator shifts all six indices by 12 for `golden`, giving radii from about 19.85 to 51.20 SVG units. The `--r-max-percent` target guides index selection. If the initial maximum already exceeds the target, the generator keeps the original indices and sizes. Use `--r-scale 0.5` to halve all radii after selection.
 
-On the default 13×13 square grid, the shift is 7. The selected `golden` indices are `7 8 10 12 14 17`, giving multipliers of approximately `2.321, 2.618, 3.330, 4.236, 5.388, 7.729`. The largest radius is about 3.33 times the smallest. Use `--r-scale 1.27` to increase all radii by 27% while keeping the selected indices.
+For divisors of 2 and 12, try `--r-ratio-array "0 2 4 7 9 11"`. The indices sum to 33.
 
-The SVG metadata records the requested indices in `ratioArray`, the target in `maxRPercent`, and the six selected multipliers in `radiusRatios`.
+The SVG metadata records the requested indices in `ratioArray`, the target in `maxRPercent`, and the six multipliers in `radiusRatios`. Multiply each by `radiusUnit` to recover the corresponding radius.
 
 Only the bridge of an open slot can use a radius outside the six selected sizes. Adaptive placement can draw its radius from earlier entries in the series. In `center` and `rectangle` modes its diameter equals the gap between the wall and the edge.
 
@@ -75,7 +75,7 @@ A closed slot cuts a hole in the glyph. An open slot curves toward the next circ
 
 ```sh
 python3 gen-xylemical-svg --seed 0 --slot-prob 100 --bump-prob 0 --slot-snap-type center --guides
-python3 gen-xylemical-svg --seed 1 --slot-type open --slot-prob 100 --bump-prob 100 --guides
+python3 gen-xylemical-svg --seed 7 --slot-type open --slot-prob 100 --bump-prob 100 --guides
 ```
 
 The default `adaptive` mode sets slot depth from a sampled bridge diameter plus the radius of the rounded end. Use `--slot-snap-type center` to align the tip of that end with the target or `rectangle` to align a corner of the slot’s bounding rectangle.

@@ -39,22 +39,22 @@ The base radius equals G times the coefficient below times the positive `--r-sca
 
 The six entries in `--r-ratio-array` are strictly increasing nonnegative indices. For each integer shift k ≥ 0, the selected multipliers are the series terms at indices `k + i` for every entry i. Choose the shift whose largest radius comes closest to `--r-max-percent` of the shorter grid span, preferring the smaller shift in a tie. The default indices `0 1 3 5 7 10` require at least eleven series terms. A shift of two selects terms `2 3 5 7 9 12`. All six series use this rule. In the primary series, the shift selects prime indices before the generator subtracts 2 from each prime.
 
-Measure the span as the smaller of (columns − 1) × horizontal pitch and (rows − 1) × G. Apply `--r-scale` after selection. The target can be exceeded when the first eligible maximum is already larger. Turn corrections and slot bends move down one selected level, skipping omitted terms.
+Measure the span as the smaller of (columns − 1) × horizontal pitch and (rows − 1) × G. Turn corrections and slot bends move down one selected level, skipping omitted terms.
 
-Each family shares a base B. The ordinary step factor is √B. The primary factor is the sixth root of that step, which equals the twelfth root of B. A gap of six between primes gives one ordinary step. For example, the multiplier at p = 13 divided by the multiplier at p = 7 equals √B.
-
-Subtracting 2 from each prime gives the exponents 0, 1, 3, 5, 9, 11, …. The first multiplier is exactly 1. This normalization preserves the ratio between any two fixed terms, but it can change which six indices best fit the target radius.
-
-The generator evaluates each term without rounding the factors to decimal constants. Let n start at zero and let p be the corresponding prime in the sequence 2, 3, 5, 7, 11, …. Each available radius equals the base radius times the selected term. The CLI accepts `--ratio-type` as an alias for `--r-ratio-type` and `--max-r-percent` as an alias for `--r-max-percent`.
+For the four exponential series, define `S = sum(indices)` using the six requested indices before any shift. The constant 66 is the sum of 0 through 11. The same S applies to the smaller terms used for adaptive slot bridges. Let n be the zero-based series index and p the corresponding prime in 2, 3, 5, 7, 11, ….
 
 | Series | Multiplier |
 | --- | --- |
-| `golden` | `sqrt(1.272) ** n` |
-| `supergolden` | `sqrt(1.2106) ** n` |
-| `primary-golden` | `1.272 ** ((p - 2) / 12)` |
-| `primary-supergolden` | `1.2106 ** ((p - 2) / 12)` |
+| `golden` | `1.272 ** (n / (66 / S))` |
+| `supergolden` | `1.2106 ** (n / (66 / S))` |
+| `primary-golden` | `1.272 ** ((p - 2) / (396 / S))` |
+| `primary-supergolden` | `1.2106 ** ((p - 2) / (396 / S))` |
 | `natural` | `n + 1` |
 | `prime` | `p` |
+
+The first prime gives a multiplier of 1. For base B, the ratio of the terms at p = 13 and p = 7 is `B ** (6 / (396 / S))`, exactly one ordinary step. The default indices sum to 26, giving divisors of 66/26 and 396/26. A sum of 33 gives the divisors 2 and 12.
+
+If the largest unshifted radius already exceeds the target, the shift stays at zero. All six series use the grid’s base radius, including `--r-scale`, for both the selected terms and earlier adaptive bridge terms. The CLI also accepts `--ratio-type` and `--max-r-percent` as aliases for `--r-ratio-type` and `--r-max-percent`.
 
 Density must be greater than 0 and at most 100. Sample `floor(cols × rows × density / 100 + 0.5)` distinct sites. A 13×13 grid gives 25 sites at the CLI default of 15% and 4 at 2.5%. At least two sites are required. The same count sets the budget for the contour, including later snaps, bumps, and slots. Turn corrections can exceed the budget.
 
@@ -190,6 +190,7 @@ Circle indices start at zero in the order of the `pegs` layer. Changing traversa
 | `pegs`, `active` | Final circle count including slots and turn corrections |
 | `maxRPercent` | Target maximum radius as a percentage of the shorter grid span, before scaling |
 | `ratioArray` | Six requested series indices before shifting |
+| `radiusUnit` | Grid base radius in SVG units including `--r-scale` |
 | `radiusRatios` | Six selected multipliers in ascending order, separated by spaces |
 | `<snap start="…" end="…" target="…" x="…" y="…"/>` | Initial circle pair, tangent circle index, and snap coordinates |
 | `supplements` | Correction circle indices |

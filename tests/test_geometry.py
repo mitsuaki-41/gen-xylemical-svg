@@ -19,11 +19,10 @@ from gen_xylemical_svg.layout import (
 from gen_xylemical_svg.render_svg import path_data, render_svg
 
 
-# A pair of square-root steps spans one original step.
 CONSECUTIVE = (0, 1, 2, 3, 4, 5)
 consecutive_grid = partial(Grid, r_ratio_array=CONSECUTIVE)
-# Preserve the anchor mode for the seeded two-step geometry examples.
-two_step_grid = partial(Grid, snap_type="vertical-edge", r_ratio_array=(0, 2, 4, 6, 8, 10))
+# These indices sum to 33, so two steps multiply the radius by the base.
+two_step_grid = partial(Grid, snap_type="vertical-edge", r_ratio_array=(0, 2, 4, 7, 9, 11))
 
 
 def decode_path(data):
@@ -184,7 +183,7 @@ class GeometryTests(unittest.TestCase):
         cw, ccw = (generate(two_step_grid(snap_type="center", max_r_percent=25), 2.5, .9, 10, d) for d in ("cw", "ccw"))
         # Compare the original pegs before direction-dependent turn corrections.
         self.assertEqual(set(cw.grid_snaps), set(ccw.grid_snaps))
-        self.assertEqual(cw.line_snap.point, Vec(120, 108))
+        self.assertEqual(cw.line_snap.point, Vec(132, 54))
         self.assertEqual(ccw.line_snap.point, Vec(90, 118.8))
 
     def test_all_six_sizes_can_appear_on_one_outline(self):
@@ -213,15 +212,15 @@ class GeometryTests(unittest.TestCase):
 
     def test_repairs_closing_arc_without_moving_snaps(self):
         grid = two_step_grid(12, 12, r_type="grid-perfect", snap_type="center", max_r_percent=23)
-        seed = 7
+        seed = 6
         glyph = generate(grid, 24, .40, seed, "cw")
         self.assertIn(1, glyph.supplements)
         a, c, b = glyph.pegs[:3]
-        self.assertEqual(a.center, Vec(198, 0))
+        self.assertEqual(a.center, Vec(198, 126))
         self.assertEqual(a.radius, c.radius)
         self.assertAlmostEqual((c.center-a.center).length(), .38 * (b.center-a.center).length())
         self.assertEqual([(round(ref.point.x, 6), round(ref.point.y, 6)) for ref in glyph.line_snaps],
-                         [(126, 189), (57.6, 90), (70, 162), (190, 72)])
+                         [(90, 76.909091), (144, 91.636364), (54, 144), (180, 63)])
         self.assertLess(glyph.path[-1].span, math.pi)
         svg = ET.fromstring(render_svg(glyph, seed, guides=True))
         outer = decode_path(svg.find(".//{*}path").get("d").split(" Z")[0] + " Z")
@@ -267,7 +266,7 @@ class GeometryTests(unittest.TestCase):
         self.assert_simple_c1(decode_path(path_data(glyph.path)))
 
     def test_excess_sweep_becomes_exact_half_turn(self):
-        glyph = generate(two_step_grid(15, 22, r_type="area-equivalence", max_r_percent=22), 38.2, .4, 14, "cw")
+        glyph = generate(two_step_grid(15, 22, r_type="area-equivalence", max_r_percent=22), 38.2, .4, 23, "cw")
         # Also exercise the seam, where the arc on peg 0 is the last segment.
         self.assertIn(1, glyph.supplements)
         for k in glyph.supplements:
@@ -305,7 +304,7 @@ class GeometryTests(unittest.TestCase):
 
     def test_bump_fits_at_shortest_approach_in_both_directions(self):
         grid = two_step_grid(max_r_percent=25)
-        for direction, seed in (("cw", 9), ("cw", 16), ("ccw", 4)):
+        for direction, seed in (("cw", 5), ("cw", 31), ("ccw", 7)):
             with self.subTest(direction=direction, seed=seed):
                 base = generate(grid, 24, .62, seed, direction, bump_prob=0, slot_prob=0)
                 glyph = generate(grid, 24, .62, seed, direction, bump_prob=1, slot_prob=0)
@@ -320,7 +319,7 @@ class GeometryTests(unittest.TestCase):
                 self.assert_simple_c1(decode_path(path_data(glyph.path)))
 
     def test_bump_reuses_stage_two_snap_with_two_free_pegs(self):
-        seed = 3
+        seed = 28
         base = generate(two_step_grid(max_r_percent=25), 6, .62, seed, bump_prob=0, slot_prob=0)
         short = generate(two_step_grid(max_r_percent=25), 5.5, .62, seed, bump_prob=1, slot_prob=0)
         glyph = generate(two_step_grid(max_r_percent=25), 6, .62, seed, bump_prob=1, slot_prob=0)
@@ -345,7 +344,7 @@ class GeometryTests(unittest.TestCase):
         self.assertEqual(decoded[k-1].turn, -decoded[k].turn)
 
     def test_open_slot_preserves_bump_after_index_shift(self):
-        glyph = generate(two_step_grid(slot_type="open", max_r_percent=25), 24, .62, 19, slot_prob=1, bump_prob=1)
+        glyph = generate(two_step_grid(slot_type="open", max_r_percent=25), 24, .62, 3, slot_prob=1, bump_prob=1)
         self.assertLess(glyph.open_slot.first, glyph.extension.first)
         self.assert_bump(glyph)
         self.assert_simple_c1(decode_path(path_data(glyph.path)))
@@ -397,7 +396,7 @@ class GeometryTests(unittest.TestCase):
     def test_adaptive_closed_slot(self):
         for kind, direction in product(("square", "triangle"), ("cw", "ccw")):
             grid = Grid(kind=kind, slot_snap_type="adaptive")
-            glyph = generate(grid, 24, .62, 7, direction, slot_prob=1)
+            glyph = generate(grid, 24, .62, 0, direction, slot_prob=1)
             self.assertIsNotNone(glyph.cutout)
             self.assert_tangent_cutout(glyph, decode_path(path_data(glyph.cutout.path)))
 
@@ -405,7 +404,7 @@ class GeometryTests(unittest.TestCase):
         angles = set()
         for kind, mode, direction in product(("square", "triangle"), SLOT_SNAP_TYPES,
                                              ("cw", "ccw")):
-            grid = Grid(kind=kind, slot_type="open", slot_snap_type=mode, snap_type="vertical-edge")
+            grid = two_step_grid(kind=kind, slot_type="open", slot_snap_type=mode)
             fitted = 0
             for seed in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 24):
                 glyph = generate(grid, 24, .62, seed, direction, slot_prob=1)
@@ -511,8 +510,8 @@ class GeometryTests(unittest.TestCase):
 
     def test_open_slot_bend_uses_depth_source_when_target_radius_differs(self):
         for series, mode, seed, source, expected in (
-                ("golden", "center", 4, math.sqrt(1.272) ** 18, math.sqrt(1.272) ** 16),
-                ("supergolden", "center", 4, math.sqrt(1.2106) ** 20, math.sqrt(1.2106) ** 18),
+                ("golden", "center", 4, 1.272 ** 9, 1.272 ** 8),
+                ("supergolden", "center", 4, 1.2106 ** 11, 1.2106 ** 10),
                 ("natural", "center", 1, 6, 5),
                 ("prime", "center", 7, 5, 3)):
             with self.subTest(series=series):
@@ -528,7 +527,7 @@ class GeometryTests(unittest.TestCase):
 
     def test_open_slot_preserves_tip_and_center_spacing_at_seam(self):
         grid = two_step_grid(20, 10, slot_type="open", slot_snap_type="center", max_r_percent=25)
-        seed = 279
+        seed = 395
         closed = generate(two_step_grid(20, 10, slot_snap_type="center", max_r_percent=25),
                           4.5, .36, seed, slot_prob=1, bump_prob=0).cutout
         # Keep the same sites for the comparison before and after insertion.
@@ -562,7 +561,7 @@ class GeometryTests(unittest.TestCase):
             self.assertIsNone(glyph.cutout)
         seen = set()
         for seed in range(24):
-            glyph = generate(Grid(slot_type="random"), 24, .62, seed, slot_prob=1)
+            glyph = generate(two_step_grid(slot_type="random"), 24, .62, seed, slot_prob=1)
             self.assertFalse(glyph.open_slot and glyph.cutout)
             if glyph.open_slot or glyph.cutout:
                 seen.add("open" if glyph.open_slot else "closed")
@@ -783,28 +782,44 @@ class LayoutTests(unittest.TestCase):
     def test_geometric_series_exponents(self):
         primes = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37)
         for kind, base in (("golden", 1.272), ("supergolden", 1.2106)):
-            for n, term in enumerate(islice(_ratio_series(kind), 16)):
-                self.assertAlmostEqual(term, base ** (n / 2), places=12)
-            primary = "primary-" + kind
-            terms = tuple(islice(_ratio_series(primary), len(primes)))
-            self.assertEqual(terms[0], 1.0)
-            # The gap from 7 to 13 spans one ordinary geometric step.
-            self.assertAlmostEqual(terms[5] / terms[3], math.sqrt(base), places=12)
-            for p, term in zip(primes, terms):
-                self.assertAlmostEqual(term, base ** ((p - 2) / 12), places=12)
-            grid = Grid(2, 2, r_ratio_type=primary)
-            for i, term in zip(grid.r_ratio_array, grid.ratios):
-                self.assertAlmostEqual(term, base ** ((primes[i] - 2) / 12), places=12)
+            for indices in (Grid.r_ratio_array, CONSECUTIVE, (0, 2, 4, 7, 9, 11), (17, 19, 21, 23, 25, 27)):
+                with self.subTest(kind=kind, indices=indices):
+                    divisor = 66 / sum(indices)
+                    ordinary = tuple(islice(_ratio_series(kind, indices), 16))
+                    self.assertEqual(ordinary, tuple(base ** (n / divisor) for n in range(16)))
+                    primary = "primary-" + kind
+                    terms = tuple(islice(_ratio_series(primary, indices), len(primes)))
+                    self.assertEqual(terms, tuple(base ** ((p - 2) / (396 / sum(indices))) for p in primes))
+                    self.assertEqual(terms[0], 1.0)
+                    # The gap from 7 to 13 spans one ordinary geometric step.
+                    self.assertAlmostEqual(terms[5] / terms[3], ordinary[1], places=12)
+                    grid = Grid(2, 2, r_ratio_type=primary, r_ratio_array=indices)
+                    series = tuple(islice(_ratio_series(primary, indices), indices[-1] + 1))
+                    self.assertEqual(grid.ratios, tuple(series[i] for i in indices))
+
+    def test_oversized_initial_selection_keeps_grid_radius(self):
+        indices = (1, 2, 3, 5, 7, 10)
+        for kind, series in product(("square", "triangle"), RATIO_TYPES):
+            with self.subTest(kind=kind, series=series):
+                grid = Grid(kind=kind, r_ratio_type=series, r_ratio_array=indices, max_r_percent=1)
+                terms = tuple(islice(_ratio_series(series, indices), indices[-1] + 1))
+                self.assertEqual(grid.ratios, tuple(terms[i] for i in indices))
+                self.assertGreater(grid.radii[-1], .01 * (grid.cols - 1) * grid.pitch)
+                self.assertEqual(grid.radii, tuple(grid.radius * terms[i] for i in indices))
+                self.assertEqual(grid.bridge_radii, (grid.radius * terms[0],) + grid.radii)
+                scaled = Grid(kind=kind, r_ratio_type=series, r_ratio_array=indices,
+                              max_r_percent=1, multiplier=.5)
+                self.assertEqual(scaled.bridge_radii, tuple(r / 2 for r in grid.bridge_radii))
 
     def test_ratio_array_preserves_spacing_and_targets_short_side(self):
         indices = (0, 1, 3, 5, 7, 10)
         self.assertEqual(Grid().r_ratio_array, indices)
-        self.assertEqual(Grid().ratios, tuple(math.sqrt(1.272) ** (7 + i) for i in indices))
+        self.assertEqual(Grid().ratios, tuple(1.272 ** ((12 + i) / (66 / 26)) for i in indices))
         self.assertEqual(Grid(2, 2, r_ratio_type="prime").ratios, (2, 3, 7, 13, 19, 31))
-        self.assertEqual(consecutive_grid().ratios, tuple(math.sqrt(1.272) ** i for i in range(12, 18)))
+        self.assertEqual(consecutive_grid().ratios, tuple(1.272 ** ((33 + i) / (66 / 15)) for i in CONSECUTIVE))
         for name, kind, offsets in product(RATIO_TYPES, ("square", "triangle"),
                                             (indices, CONSECUTIVE, (0, 2, 4, 6, 9, 12))):
-            series = tuple(islice(_ratio_series(name), 100))
+            series = tuple(islice(_ratio_series(name, offsets), 150))
             grid_for = partial(Grid, kind=kind, r_ratio_type=name, r_ratio_array=offsets)
             small = grid_for(13, 13)
             self.assertEqual(small.ratios, grid_for(13, 80).ratios)
@@ -831,9 +846,9 @@ class LayoutTests(unittest.TestCase):
                 self.assertEqual(used, set(grid.radii[1:]))
 
     def test_foundation_keeps_five_largest_levels_after_correction(self):
-        # Seed 4 previously shrank a vertical-edge foundation circle to level 1.
-        for mode, seed in (("vertical-edge", 4), ("center", 15)):
-            grid = Grid(snap_type=mode)
+        # Exercise corrections while reserving level 1 for later placements.
+        for mode, seed in (("vertical-edge", 0), ("center", 10)):
+            grid = Grid(snap_type=mode) if mode == "vertical-edge" else two_step_grid(snap_type=mode)
             glyph = generate(grid, 24, .62, seed)
             self.assertTrue(glyph.supplements)
             self.assertTrue(all(glyph.pegs[i].radius in grid.radii[1:] for i in glyph.foundation))
@@ -1046,8 +1061,8 @@ class LayoutTests(unittest.TestCase):
         self.assertIs(_supplement(original), original)
 
     def test_original_circles_and_anchors_only_for_resized_pegs(self):
-        cases = [(Grid(max_r_percent=25, snap_type="vertical-edge"), 0), (Grid(max_r_percent=25, snap_type="edge"), 1),
-                 (Grid(max_r_percent=25, snap_type="horizontal-edge"), 0), (Grid(max_r_percent=25, snap_type="center"), 0),
+        cases = [(Grid(max_r_percent=25, snap_type="vertical-edge"), 5), (Grid(max_r_percent=25, snap_type="edge"), 0),
+                 (Grid(max_r_percent=25, snap_type="horizontal-edge"), 4), (Grid(max_r_percent=25, snap_type="center"), 0),
                  (Grid(max_r_percent=25, kind="triangle"), 0)]
         for grid, seed in cases:
             with self.subTest(grid=grid, seed=seed):
@@ -1082,8 +1097,9 @@ class LayoutTests(unittest.TestCase):
 
     def test_guides_only_show_snapped_pairs_and_the_slot_axis(self):
         for mode, seed, prob, chance in (("closed", 0, 0, 0), ("closed", 1, .62, 0),
-                                         ("closed", 7, .62, 1), ("open", 6, .62, 1)):
-            layout = generate(Grid(slot_type=mode), 24, prob, seed, slot_prob=chance, bump_prob=1)
+                                         ("closed", 0, .62, 1), ("open", 0, .62, 1)):
+            grid = two_step_grid(slot_type=mode, snap_type="center") if mode == "open" else Grid()
+            layout = generate(grid, 24, prob, seed, slot_prob=chance, bump_prob=1)
             root = ET.fromstring(render_svg(layout, seed, guides=True))
             pegs = layout.pegs
             self.assertEqual(len(root.findall(".//*[@id='pegs']/*")),
