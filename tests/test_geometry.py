@@ -20,7 +20,7 @@ from gen_xylemical_svg.render_svg import path_data, render_svg
 
 
 CONSECUTIVE = (0, 1, 2, 3, 4, 5)
-consecutive_grid = partial(Grid, r_ratio_array=CONSECUTIVE)
+consecutive_grid = partial(Grid, r_ratio_array=CONSECUTIVE, r_divisor="mean-gap")
 # With a mean gap of two, each selected level multiplies the radius by the base.
 two_step_grid = partial(Grid, snap_type="vertical-edge", r_ratio_array=(0, 2, 4, 6, 8, 10))
 
@@ -783,19 +783,39 @@ class LayoutTests(unittest.TestCase):
         primes = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37)
         for kind, base in (("golden", 1.272), ("supergolden", 1.2106)):
             for indices in (Grid.r_ratio_array, CONSECUTIVE, (0, 2, 4, 7, 9, 11), (17, 19, 21, 23, 25, 27)):
-                with self.subTest(kind=kind, indices=indices):
-                    divisor = sum(b - a for a, b in zip(indices, indices[1:])) / 5
-                    ordinary = tuple(islice(_ratio_series(kind, indices), 16))
-                    self.assertEqual(ordinary, tuple(base ** (n / divisor) for n in range(16)))
-                    primary = "primary-" + kind
-                    terms = tuple(islice(_ratio_series(primary, indices), len(primes)))
-                    self.assertEqual(terms, tuple(base ** ((p - 2) / (6 * divisor)) for p in primes))
-                    self.assertEqual(terms[0], 1.0)
-                    # The gap from 7 to 13 spans one ordinary geometric step.
-                    self.assertAlmostEqual(terms[5] / terms[3], ordinary[1], places=12)
-                    grid = Grid(2, 2, r_ratio_type=primary, r_ratio_array=indices)
-                    series = tuple(islice(_ratio_series(primary, indices), indices[-1] + 1))
-                    self.assertEqual(grid.ratios, tuple(series[i] for i in indices))
+                gaps = [b - a for a, b in zip(indices, indices[1:])]
+                for mode, divisor in (("chromatic", 2), ("mean-gap", sum(gaps) / 5),
+                                      ("rms-gap", math.sqrt(sum(x**2 for x in gaps) / 5)),
+                                      ("geometric-gap", math.prod(gaps) ** .2)):
+                    with self.subTest(kind=kind, indices=indices, mode=mode):
+                        ordinary = tuple(islice(_ratio_series(kind, indices, mode), 16))
+                        self.assertEqual(ordinary, tuple(base ** (n / divisor) for n in range(16)))
+                        primary = "primary-" + kind
+                        terms = tuple(islice(_ratio_series(primary, indices, mode), len(primes)))
+                        self.assertEqual(terms, tuple(base ** ((p - 2) / (6 * divisor)) for p in primes))
+                        self.assertEqual(terms[0], 1.0)
+                        # The gap from 7 to 13 spans one ordinary geometric step.
+                        self.assertAlmostEqual(terms[5] / terms[3], ordinary[1], places=12)
+                        grid = Grid(2, 2, r_ratio_type=primary, r_ratio_array=indices, r_divisor=mode)
+                        series = tuple(islice(_ratio_series(primary, indices, mode), indices[-1] + 1))
+                        self.assertEqual(grid.ratios, tuple(series[i] for i in indices))
+
+    def test_chromatic_includes_closing_gap(self):
+        self.assertEqual(Grid().r_divisor, "chromatic")
+        for indices in (CONSECUTIVE, Grid.r_ratio_array, (2, 4, 6, 8, 9, 13)):
+            gaps = [b - a for a, b in zip(indices, indices[1:])]
+            gaps.append(indices[0] + 12 - indices[-1])
+            grid = Grid(r_ratio_array=indices)
+            self.assertAlmostEqual(grid.radii[-1] / grid.radii[0],
+                                   1.272 ** ((indices[-1] - indices[0]) / (sum(gaps) / 6)))
+
+    def test_gap_modes_share_divisor_with_bridge_radii(self):
+        for mode, divisor in (("chromatic", 2), ("rms-gap", math.sqrt(22 / 5)),
+                              ("geometric-gap", 24 ** .2)):
+            grid = Grid(r_divisor=mode)
+            self.assertLess(grid.bridge_radii[1], grid.radii[0])
+            self.assertAlmostEqual(grid.bridge_radii[1] / grid.radius, 1.272 ** (1 / divisor))
+            self.assertAlmostEqual(grid.radii[-1] / grid.radii[0], 1.272 ** (10 / divisor))
 
     def test_sum_divisor_uses_requested_indices_for_radii_and_bridges(self):
         indices = (1, 2, 3, 5, 7, 10)
@@ -822,7 +842,7 @@ class LayoutTests(unittest.TestCase):
         for kind, base in (("golden", 1.272), ("supergolden", 1.2106)):
             for indices in arrays:
                 with self.subTest(kind=kind, indices=indices):
-                    grid = Grid(r_ratio_type=kind, r_ratio_array=indices)
+                    grid = Grid(r_ratio_type=kind, r_ratio_array=indices, r_divisor="mean-gap")
                     self.assertAlmostEqual(grid.radii[-1] / grid.radii[0], base ** 5)
 
     def test_oversized_initial_selection_keeps_grid_radius(self):

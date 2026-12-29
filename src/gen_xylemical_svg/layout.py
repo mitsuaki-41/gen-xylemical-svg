@@ -6,7 +6,7 @@ from collections import deque
 from dataclasses import dataclass
 from functools import cached_property
 from itertools import combinations, count, product, takewhile
-from math import acos, atan2, floor, isqrt, pi, sqrt, tan, tau, ulp
+from math import acos, atan2, floor, isqrt, pi, prod, sqrt, tan, tau, ulp
 from random import Random
 from typing import Iterator
 
@@ -16,7 +16,8 @@ from .geometry import (CCW, CW, EPS, Arc, Circle, InvalidPath, Line, Segment, Ve
 
 DEFAULT_MAX_R_PERCENT = 24
 DEFAULT_RATIO_ARRAY = (0, 1, 3, 5, 7, 10)
-DIVISOR_MODES = ("mean-gap", "66-over-sum")
+DEFAULT_DIVISOR = "chromatic"
+DIVISOR_MODES = (DEFAULT_DIVISOR, "mean-gap", "rms-gap", "geometric-gap", "66-over-sum")
 GRID_TYPES = ("square", "triangle")
 _BASES = {"golden": 1.272, "supergolden": 1.2106}
 _PRIMARY = {f"primary-{name}": base for name, base in _BASES.items()}
@@ -35,8 +36,27 @@ def _primes() -> Iterator[int]:
                 yield n
 
 
+def _exponent_divisor(indices: tuple[int, ...], mode: str, factor: int) -> float:
+    """Use the requested indices before the grid-dependent shift."""
+    if mode == "chromatic":
+        # Including the closing interval gives 12 steps across six gaps.
+        return factor * (12 / len(indices))
+    if mode == "66-over-sum":
+        # Multiply before division to reproduce the original primary series.
+        return (66 * factor) / sum(indices)
+
+    gaps = [b - a for a, b in zip(indices, indices[1:])]
+    if mode == "mean-gap":
+        return factor * (sum(gaps) / len(gaps))
+    if mode == "rms-gap":
+        return factor * sqrt(sum(g * g for g in gaps) / len(gaps))
+    if mode == "geometric-gap":
+        return factor * prod(gaps) ** (1 / len(gaps))
+    raise ValueError("Unknown radius divisor mode")
+
+
 def _ratio_series(kind: str, indices: tuple[int, ...] = DEFAULT_RATIO_ARRAY,
-                  divisor_mode: str = "mean-gap") -> Iterator[float]:
+                  divisor_mode: str = DEFAULT_DIVISOR) -> Iterator[float]:
     if kind == "natural":
         yield from count(1)
         return
@@ -44,15 +64,7 @@ def _ratio_series(kind: str, indices: tuple[int, ...] = DEFAULT_RATIO_ARRAY,
         yield from _primes()
         return
 
-    # Use the requested indices before the grid-dependent shift.
-    factor = 6 if kind in _PRIMARY else 1
-    if divisor_mode == "mean-gap":
-        divisor = factor * ((indices[-1] - indices[0]) / (len(indices) - 1))
-    elif divisor_mode == "66-over-sum":
-        # Multiply before division to reproduce the original primary series.
-        divisor = (66 * factor) / sum(indices)
-    else:
-        raise ValueError("Unknown radius divisor mode")
+    divisor = _exponent_divisor(indices, divisor_mode, 6 if kind in _PRIMARY else 1)
     if kind in _PRIMARY:
         base = _PRIMARY[kind]
         # Six prime-exponent units span one ordinary step. Prime 2 starts at 1.
@@ -70,7 +82,7 @@ def _check_ratio_array(indices: tuple[int, ...]) -> None:
 
 def ratio_set(kind: str, span: float, max_r_percent: float = DEFAULT_MAX_R_PERCENT,
               indices: tuple[int, ...] = DEFAULT_RATIO_ARRAY,
-              divisor_mode: str = "mean-gap") -> tuple[float, ...]:
+              divisor_mode: str = DEFAULT_DIVISOR) -> tuple[float, ...]:
     """Shift all six indices together to place the largest radius nearest the target."""
     _check_ratio_array(indices)
     target = span * (max_r_percent / 100)
@@ -105,7 +117,7 @@ class Grid:
     slot_type: str = "closed"
     max_r_percent: float = DEFAULT_MAX_R_PERCENT
     r_ratio_array: tuple[int, ...] = DEFAULT_RATIO_ARRAY
-    r_divisor: str = "mean-gap"
+    r_divisor: str = DEFAULT_DIVISOR
 
     def __post_init__(self):
         _check_ratio_array(self.r_ratio_array)

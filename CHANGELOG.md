@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.2 — 2026-12-29
+
+- Changed the default `--r-divisor` to `chromatic`. A 12-step cycle with six intervals gives D = 2. The default array produces the same radii as in 0.3.1. Use `mean-gap` to retain the previous behavior for custom arrays.
+- Added `rms-gap` and `geometric-gap` to calculate D from the root mean square or geometric mean of the five adjacent index gaps.
+
 ## 0.3.1 — 2026-12-29
 
 - Added `--r-divisor` for the four exponential radius series. The default `mean-gap` uses the average index gap. Choose `66-over-sum` to reproduce the previous calculation. SVG metadata records the mode in `ratioDivisor`.

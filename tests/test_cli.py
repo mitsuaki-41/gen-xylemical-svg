@@ -35,7 +35,7 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(opts.cross_prob, 62)
         self.assertEqual(opts.max_r_percent, 24)
         self.assertEqual(opts.r_ratio_array, (0, 1, 3, 5, 7, 10))
-        self.assertEqual(opts.r_divisor, "mean-gap")
+        self.assertEqual(opts.r_divisor, "chromatic")
         self.assertEqual(opts.slot_prob, 38)
         self.assertEqual(opts.bump_prob, 62)
         self.assertEqual(opts.snap_type, "center")
@@ -106,7 +106,7 @@ class CommandTests(unittest.TestCase):
             meta = ET.parse(dest).find("{*}metadata")
             self.assertEqual(meta.get("ratioArray"), "0 2 3 4 5 7")
             self.assertEqual(tuple(map(float, meta.get("radiusRatios").split())),
-                             tuple(1.272 ** ((5 + n) / (7 / 5)) for n in (0, 2, 3, 4, 5, 7)))
+                             tuple(1.272 ** ((10 + n) / 2) for n in (0, 2, 3, 4, 5, 7)))
 
     def test_radius_divisor_modes(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -116,8 +116,16 @@ class CommandTests(unittest.TestCase):
                 return dest.read_bytes()
 
             default = sample("default.svg")
-            self.assertEqual(default, sample("mean.svg", "--r-divisor", "mean-gap"))
-            self.assertEqual(ET.fromstring(default).find("{*}metadata").get("ratioDivisor"), "mean-gap")
+            self.assertEqual(default, sample("chromatic.svg", "--r-divisor", "chromatic"))
+            self.assertEqual(ET.fromstring(default).find("{*}metadata").get("ratioDivisor"), "chromatic")
+            for mode, divisor in (("mean-gap", 7 / 5), ("rms-gap", (11 / 5) ** .5),
+                                  ("geometric-gap", 4 ** .2)):
+                with self.subTest(mode=mode):
+                    data = sample(f"{mode}.svg", "--r-divisor", mode, "--r-ratio-array", "0 2 3 4 5 7")
+                    meta = ET.fromstring(data).find("{*}metadata")
+                    self.assertEqual(meta.get("ratioDivisor"), mode)
+                    ratios = tuple(map(float, meta.get("radiusRatios").split()))
+                    self.assertAlmostEqual(ratios[-1] / ratios[0], 1.272 ** (7 / divisor))
             legacy = sample("sum.svg", "--r-divisor", "66-over-sum")
             meta = ET.fromstring(legacy).find("{*}metadata")
             self.assertEqual(meta.get("ratioDivisor"), "66-over-sum")

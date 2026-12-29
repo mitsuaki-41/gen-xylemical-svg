@@ -40,7 +40,7 @@ Files go to `output/xylemical-<seed>.svg` by default. **Existing files are prese
 | `--r-type`, `--r-scale` | `grid-perfect`, `1.0` | Choose the base radius formula (`grid-perfect` or `area-equivalence`) and scale. |
 | `--r-ratio-type` | `golden` | Choose `golden`, `supergolden`, `primary-golden`, `primary-supergolden`, `natural`, or `prime`. |
 | `--r-ratio-array` | `"0 1 3 5 7 10"` | Inspired by a hexatonic scale, six indices set the spacing of the radii. Quote the list of strictly increasing, nonnegative integers. |
-| `--r-divisor` | `mean-gap` | Choose the mean index gap or `66-over-sum` for the four exponential series. |
+| `--r-divisor` | `chromatic` | Choose how the four exponential series space the radii. See the five modes below. |
 | `--no-background` | off | Omit the white background, including the margin and the area behind any cutout. |
 | `--stroke` | off | Draw outlines around the glyph and its cutout. |
 | `--unfill` | off | Remove the fill. Combine with `--stroke` for outlines only. |
@@ -60,10 +60,17 @@ Use `--guides` to inspect the chosen circles. Unused candidates stay hidden. SVG
 
 The first stage repeats a size on at least one adjacent pair. Its circles stay within the five largest sizes, even after turn corrections. Later stages can use the smallest size for new circles. Each circle snapped to a center line in stage two has a strictly smaller radius than the next circle along the outline. An open slot can also use a separate bridge radius.
 
-The `--r-divisor` option sets D for the four exponential series. It leaves `natural` and `prime` unchanged.
+The `--r-divisor` option sets D for the four exponential series. It leaves `natural` and `prime` unchanged. The default indices `0 1 3 5 7 10` have five gaps of 1, 2, 2, 2 and 3. Closing the cycle at 12 adds a sixth gap of 2.
 
-- `mean-gap` (default) averages the five gaps between the requested indices. For `0 1 3 5 7 10`, the gaps are 1, 2, 2, 2 and 3, so D = 2.
-- `66-over-sum` divides 66 by the sum of the requested indices before any shift. With the same indices, D = 66 / 26 ≈ 2.5385.
+| Mode | Calculation | D for the default indices |
+| --- | --- | ---: |
+| `chromatic` (default) | Divide the 12 steps of a chromatic cycle by six intervals, including the closing gap. | 2 |
+| `mean-gap` | Average the five adjacent gaps. | 2 |
+| `rms-gap` | Take the root mean square of the five gaps. Larger gaps carry more weight. | 2.0976 |
+| `geometric-gap` | Take the fifth root of the product of the five gaps. | 1.8882 |
+| `66-over-sum` | Divide 66 by the sum of the requested indices before any shift. | 2.5385 |
+
+`chromatic` always keeps D at 2. For example, `--r-ratio-array "0 1 2 3 4 5"` gives D = 2 with `chromatic` and D = 1 with `mean-gap`. Pass `--r-divisor mean-gap` to reproduce the 0.3.1 default for custom arrays.
 
 For `golden` and `supergolden`, the multiplier at index n is `B ** (n / D)`, with B = 1.272 or 1.2106. With `mean-gap`, changing the gaps redistributes the intermediate sizes while keeping the largest radius `B ** 5` times the smallest. The `primary-` variants use `B ** ((p - 2) / (6 * D))`, where p is the prime at index n, starting with 2 at index 0. Their range varies with the prime gaps.
 
