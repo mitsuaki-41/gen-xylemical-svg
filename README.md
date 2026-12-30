@@ -68,7 +68,9 @@ The `--r-divisor` option sets D for the four exponential series. It leaves `natu
 | `mean-gap` | Average the five adjacent gaps. | 2 |
 | `rms-gap` | Take the root mean square of the five gaps. Larger gaps carry more weight. | 2.0976 |
 | `geometric-gap` | Take the fifth root of the product of the five gaps. | 1.8882 |
-| `66-over-sum` | Divide 66 by the sum of the requested indices before any shift. | 2.5385 |
+| `78-over-sum` | Add 1 to each requested index, then divide 78 by the sum of those weights. | 2.4375 |
+
+With `--r-divisor 78-over-sum`, the twelve weights from 1 through 12 sum to 78. The default indices give weights of 1, 2, 4, 6, 8 and 11, so D = 78 / 32. The radius series and `--r-ratio-array` still start at index 0.
 
 `chromatic` always keeps D at 2. For example, `--r-ratio-array "0 1 2 3 4 5"` gives D = 2 with `chromatic` and D = 1 with `mean-gap`. Pass `--r-divisor mean-gap` to reproduce the 0.3.1 default for custom arrays.
 

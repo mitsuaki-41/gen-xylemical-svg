@@ -49,7 +49,7 @@ Let g be the five positive differences between adjacent indices.
 - `mean-gap` uses `D = sum(g) / 5`. The five gaps sum to the last index minus the first.
 - `rms-gap` uses `D = sqrt(sum(x * x for x in g) / 5)`.
 - `geometric-gap` uses `D = prod(g) ** (1 / 5)`.
-- `66-over-sum` uses `D = 66 / S`, where `S = sum(indices)` and `66 = sum(range(12))`. For the primary series, calculate `396 / S` directly to preserve the original floating-point results.
+- `78-over-sum` uses `D = sum(range(1, 13)) / sum(i + 1 for i in indices)`. Only the weights are one-based. Index selection and SVG metadata retain the original zero-based indices. The default array gives D = 78 / 32 = 2.4375 and 6D = 14.625.
 
 Let n be the zero-based series index and p the corresponding prime in 2, 3, 5, 7, 11, ….
 

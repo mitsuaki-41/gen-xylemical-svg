@@ -64,7 +64,7 @@ def parser() -> argparse.ArgumentParser:
     cli.add_argument("--r-divisor", choices=DIVISOR_MODES, default=Grid.r_divisor,
                      help="Exponential radius divisor D. Chromatic uses 12/6. Gap modes use the "
                           "arithmetic, root mean square or geometric mean of five gaps. "
-                          "66-over-sum uses 66 divided by the index sum")
+                          "78-over-sum divides 78 by the sum of the indices after adding 1 to each")
     cli.add_argument("--snap-type", choices=SNAP_TYPES, default=Grid.snap_type,
                      help="First-stage grid anchor. edge mixes both axes, horizontal-edge uses left/right, "
                           "vertical-edge uses top/bottom")

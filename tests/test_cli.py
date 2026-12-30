@@ -126,11 +126,12 @@ class CommandTests(unittest.TestCase):
                     self.assertEqual(meta.get("ratioDivisor"), mode)
                     ratios = tuple(map(float, meta.get("radiusRatios").split()))
                     self.assertAlmostEqual(ratios[-1] / ratios[0], 1.272 ** (7 / divisor))
-            legacy = sample("sum.svg", "--r-divisor", "66-over-sum")
-            meta = ET.fromstring(legacy).find("{*}metadata")
-            self.assertEqual(meta.get("ratioDivisor"), "66-over-sum")
+            weighted = sample("sum.svg", "--r-divisor", "78-over-sum")
+            meta = ET.fromstring(weighted).find("{*}metadata")
+            self.assertEqual(meta.get("ratioDivisor"), "78-over-sum")
+            self.assertEqual(meta.get("ratioArray"), "0 1 3 5 7 10")
             self.assertEqual(tuple(map(float, meta.get("radiusRatios").split())),
-                             tuple(1.272 ** ((12 + n) / (66 / 26)) for n in (0, 1, 3, 5, 7, 10)))
+                             tuple(1.272 ** ((11 + n) / (78 / 32)) for n in (0, 1, 3, 5, 7, 10)))
 
     def test_reject_invalid_ratio_array(self):
         for value in ("", "0 1 2 3 4", "0 1 2 3 4 5 6", "0 1 1 4 7 9", "0 2 1 4 7 9",
@@ -440,7 +441,7 @@ class CommandTests(unittest.TestCase):
     def test_reject_bad_parameters(self):
         for flag, value in [("--grid", "15x22"), ("--grid-size", "5"), ("--grid-size", "1x10"),
                             ("--array-ratio-array", "0 2 3 4 5 7"),
-                            ("--r-divisor", "invalid"),
+                            ("--r-divisor", "invalid"), ("--r-divisor", "66-over-sum"),
                             ("--rotation-direction", "inward"), ("--slot-snap-type", "invalid"),
                             ("--slot-type", "invalid"), ("--no-background", "off"),
                             ("--r-type", "invalid"), ("--ratio-type", "invalid"), ("--snap-type", "invalid"),

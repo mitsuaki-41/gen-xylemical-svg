@@ -817,23 +817,24 @@ class LayoutTests(unittest.TestCase):
             self.assertAlmostEqual(grid.bridge_radii[1] / grid.radius, 1.272 ** (1 / divisor))
             self.assertAlmostEqual(grid.radii[-1] / grid.radii[0], 1.272 ** (10 / divisor))
 
-    def test_sum_divisor_uses_requested_indices_for_radii_and_bridges(self):
+    def test_sum_divisor_uses_one_based_weights_for_radii_and_bridges(self):
         indices = (1, 2, 3, 5, 7, 10)
+        divisor = 78 / (2 + 3 + 4 + 6 + 8 + 11)
         primes = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31)
         for kind, base in (("golden", 1.272), ("supergolden", 1.2106)):
             for name, terms in (
-                    (kind, [base ** (n / (66 / 28)) for n in range(11)]),
-                    ("primary-" + kind, [base ** ((p - 2) / (396 / 28)) for p in primes])):
+                    (kind, [base ** (n / divisor) for n in range(11)]),
+                    ("primary-" + kind, [base ** ((p - 2) / (6 * divisor)) for p in primes])):
                 with self.subTest(series=name):
-                    grid = Grid(2, 2, r_ratio_type=name, r_ratio_array=indices, r_divisor="66-over-sum")
+                    grid = Grid(2, 2, r_ratio_type=name, r_ratio_array=indices, r_divisor="78-over-sum")
                     self.assertEqual(grid.ratios, tuple(terms[i] for i in indices))
                     self.assertEqual(grid.bridge_radii, (grid.radius,) + grid.radii)
 
-        shifted = Grid(r_divisor="66-over-sum")
-        earlier = tuple(shifted.radius * 1.272 ** (n / (66 / 26)) for n in range(12))
+        shifted = Grid(r_divisor="78-over-sum")
+        earlier = tuple(shifted.radius * 1.272 ** (n / (78 / 32)) for n in range(11))
         self.assertEqual(shifted.bridge_radii, earlier + shifted.radii)
         for name in ("natural", "prime"):
-            self.assertEqual(Grid(r_ratio_type=name, r_divisor="66-over-sum").bridge_radii,
+            self.assertEqual(Grid(r_ratio_type=name, r_divisor="78-over-sum").bridge_radii,
                              Grid(r_ratio_type=name).bridge_radii)
 
     def test_mean_gap_preserves_ordinary_radius_range(self):

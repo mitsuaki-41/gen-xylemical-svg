@@ -17,7 +17,7 @@ from .geometry import (CCW, CW, EPS, Arc, Circle, InvalidPath, Line, Segment, Ve
 DEFAULT_MAX_R_PERCENT = 24
 DEFAULT_RATIO_ARRAY = (0, 1, 3, 5, 7, 10)
 DEFAULT_DIVISOR = "chromatic"
-DIVISOR_MODES = (DEFAULT_DIVISOR, "mean-gap", "rms-gap", "geometric-gap", "66-over-sum")
+DIVISOR_MODES = (DEFAULT_DIVISOR, "mean-gap", "rms-gap", "geometric-gap", "78-over-sum")
 GRID_TYPES = ("square", "triangle")
 _BASES = {"golden": 1.272, "supergolden": 1.2106}
 _PRIMARY = {f"primary-{name}": base for name, base in _BASES.items()}
@@ -41,9 +41,10 @@ def _exponent_divisor(indices: tuple[int, ...], mode: str, factor: int) -> float
     if mode == "chromatic":
         # Including the closing interval gives 12 steps across six gaps.
         return factor * (12 / len(indices))
-    if mode == "66-over-sum":
-        # Multiply before division to reproduce the original primary series.
-        return (66 * factor) / sum(indices)
+    if mode == "78-over-sum":
+        # Weight the twelve positions from 1 to 12, keeping series indices zero-based.
+        divisor = sum(range(1, 13)) / sum(i + 1 for i in indices)
+        return factor * divisor
 
     gaps = [b - a for a, b in zip(indices, indices[1:])]
     if mode == "mean-gap":

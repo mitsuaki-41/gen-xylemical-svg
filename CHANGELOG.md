@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.4 — 2026-12-30
+
+- Replaced `--r-divisor 66-over-sum` with `78-over-sum`. Each requested index contributes its value plus one, so index 0 has weight 1. The default divisor mode remains `chromatic`.
+
 ## 0.3.3 — 2026-12-29
 
 - Renamed the `--slot-snap-type` values from `center`, `rectangle`, and `adaptive` to `tip`, `corner`, and `diameter`, respectively. The default is now called `diameter`. SVG metadata uses the new names in `slotSnapType`. Slot geometry is unchanged.
