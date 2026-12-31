@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.1 — 2026-12-31
 
 - Renamed `--r-cycle-ratio` to `--chromatic-cycle-ratio` and changed the default from 6.5 to 6.
 - Added `--r-mapping direct|inverse` for all seven radius series. The default `direct` preserves the original radii. The `inverse` option takes scaled reciprocals while preserving the smallest and largest radii. SVG metadata records `radiusMapping` for every series.
