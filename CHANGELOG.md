@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.5 — 2026-12-30
+## 0.4.0 — 2026-12-31
 
 - Added `chromatic` as the default `--r-ratio-type`. Radii follow frequency ratios directly in input pitch order. SVG metadata keeps the input pitches in `ratioArray`. Use `--r-ratio-type golden` for the previous default spacing.
 - Added `--r-cycle-ratio` to set the chromatic frequency and radius multiplier over twelve pitch steps. The default is 6.5 on all grids. A value of 2 gives one octave. SVG metadata records the multiplier in `cycleRatio`.
