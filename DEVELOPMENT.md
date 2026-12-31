@@ -37,34 +37,31 @@ The base radius equals G times the coefficient below times the positive `--r-sca
 | `grid-perfect` | 1/(2√2) | √3/6 |
 | `area-equivalence` | 0.3536 | 0.2625 |
 
-The six entries in `--r-ratio-array` are strictly increasing nonnegative indices. For each integer shift k ≥ 0, the selected multipliers are the series terms at indices `k + i` for every entry i. Choose the shift whose largest radius comes closest to `--r-max-percent` of the shorter grid span, preferring the smaller shift in a tie. The default indices `0 1 3 5 7 10` require at least eleven series terms. A shift of two selects terms `2 3 5 7 9 12`. All six series use this rule. In the primary series, the shift selects prime indices before the generator subtracts 2 from each prime.
+The six entries in `--r-ratio-array` are strictly increasing integers from 0 to 11. The generator preserves their order. In `chromatic`, each pitch n has frequency ratio `C ** (n / 12)`. The radius scales directly with this ratio, so the highest pitch gives the largest circle.
+
+All seven series add the same integer shift k ≥ 0 to each input index. Choose the shift whose largest radius comes closest to `--r-max-percent` of the shorter grid span, preferring the smaller shift in a tie. The shifted indices can exceed 11. In the primary series, the shift selects prime indices before the generator subtracts 2 from each prime.
 
 Measure the span as the smaller of (columns − 1) × horizontal pitch and (rows − 1) × G. Turn corrections and slot bends move down one selected level, skipping omitted terms.
 
-The four exponential series use the divisor D selected by `--r-divisor`. Compute it from the requested indices before applying k. In `diameter` mode, slot bridges use the same D for earlier terms.
-
-Let g be the five positive differences between adjacent indices.
-
-- `chromatic` (default) uses `D = 12 / 6 = 2`. Within one octave the closing gap is `indices[0] + 12 - indices[-1]`, so the six gaps sum to 12. The divisor stays fixed for wider arrays, and the indices remain unwrapped during radius selection.
-- `mean-gap` uses `D = sum(g) / 5`. The five gaps sum to the last index minus the first.
-- `rms-gap` uses `D = sqrt(sum(x * x for x in g) / 5)`.
-- `geometric-gap` uses `D = prod(g) ** (1 / 5)`.
-- `78-over-sum` uses `D = sum(range(1, 13)) / sum(i + 1 for i in indices)`. Only the weights are one-based. Index selection and SVG metadata retain the original zero-based indices. The default array gives D = 78 / 32 = 2.4375 and 6D = 14.625.
-
-Let n be the zero-based series index and p the corresponding prime in 2, 3, 5, 7, 11, ….
+Let n be the zero-based series index and p the corresponding prime in 2, 3, 5, 7, 11, …. For `chromatic`, C is the finite multiplier from `--r-cycle-ratio`, greater than 1. The fixed default of 6.5 takes its value from 13 / 2 on the reference grid. Other grid sizes keep the same default.
 
 | Series | Multiplier |
 | --- | --- |
-| `golden` | `1.272 ** (n / D)` |
-| `supergolden` | `1.2106 ** (n / D)` |
-| `primary-golden` | `1.272 ** ((p - 2) / (6 * D))` |
-| `primary-supergolden` | `1.2106 ** ((p - 2) / (6 * D))` |
+| `chromatic` (default) | `C ** (n / 12)` |
+| `golden` | `1.272 ** (n / 2)` |
+| `supergolden` | `1.2106 ** (n / 2)` |
+| `primary-golden` | `1.272 ** ((p - 2) / 12)` |
+| `primary-supergolden` | `1.2106 ** ((p - 2) / 12)` |
 | `natural` | `n + 1` |
 | `prime` | `p` |
 
-The default indices give D = 2 and 6D = 12 in both `chromatic` and `mean-gap`. With `mean-gap`, the exponent difference between the largest and smallest selected terms in each ordinary exponential series is always `(indices[-1] - indices[0]) / D = 5`. In each primary series, p = 2 gives a multiplier of 1 and a prime gap of 6 gives the same ratio as one ordinary index step. Uneven prime gaps make the overall range variable.
+For `chromatic`, compare the two steps around the logarithm of the target in linear units. This avoids scanning a long series when C is close to 1. The common shift cancels in the ratio of any two radii, giving `r(j) / r(i) = C ** ((j - i) / 12)`. If adjacent values coincide at floating-point precision, generation stops with a diagnostic.
 
-If the largest unshifted radius already exceeds the target, the shift stays at zero. All six series use the grid’s base radius, including `--r-scale`, for both the selected terms and earlier bridge terms in `diameter` mode. The CLI also accepts `--ratio-type` and `--max-r-percent` as aliases for `--r-ratio-type` and `--r-max-percent`.
+For powers of two, split the exponent into whole octaves and a remainder. Applying the octave factor with `ldexp` keeps doublings exact, including every six steps for C = 4. The bridge series uses the same multiplier to preserve strict diameter comparisons.
+
+The four golden and primary series retain the arithmetic mean spacing of the six cyclic gaps, which sum to 12 and average 2. In each primary series, p = 2 gives a multiplier of 1 and a prime gap of 6 gives the same ratio as one ordinary index step.
+
+If the largest unshifted radius already exceeds the target, the shift stays at zero. All seven series use the grid’s base radius, including `--r-scale`, for both the selected terms and earlier bridge terms in `diameter` mode. The CLI also accepts `--ratio-type` and `--max-r-percent` as aliases for `--r-ratio-type` and `--r-max-percent`.
 
 Density must be greater than 0 and at most 100. Sample `floor(cols × rows × density / 100 + 0.5)` distinct sites. A 13×13 grid gives 25 sites at the CLI default of 15% and 4 at 2.5%. At least two sites are required. The same count sets the budget for the contour, including later snaps, bumps, and slots. Turn corrections can exceed the budget.
 
@@ -199,7 +196,9 @@ Circle indices start at zero in the order of the `pegs` layer. Changing traversa
 | `foundation` | Number of sampled circles retained on the first contour |
 | `pegs`, `active` | Final circle count including slots and turn corrections |
 | `maxRPercent` | Target maximum radius as a percentage of the shorter grid span, before scaling |
-| `ratioArray` | Six requested series indices before shifting |
+| `ratioArray` | Six original input indices |
+| `ratioType` | Selected radius series, defaulting to `chromatic` |
+| `cycleRatio` | Frequency multiplier over 12 ascending pitch steps, recorded only for `chromatic` |
 | `radiusUnit` | Grid base radius in SVG units including `--r-scale` |
 | `radiusRatios` | Six selected multipliers in ascending order, separated by spaces |
 | `<snap start="…" end="…" target="…" x="…" y="…"/>` | Initial circle pair, tangent circle index, and snap coordinates |

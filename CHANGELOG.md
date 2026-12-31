@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.5 — 2026-12-30
+
+- Added `chromatic` as the default `--r-ratio-type`. Radii follow frequency ratios directly in input pitch order. SVG metadata keeps the input pitches in `ratioArray`. Use `--r-ratio-type golden` for the previous default spacing.
+- Added `--r-cycle-ratio` to set the chromatic frequency and radius multiplier over twelve pitch steps. The default is 6.5 on all grids. A value of 2 gives one octave. SVG metadata records the multiplier in `cycleRatio`.
+- Removed `--r-divisor` and the experimental `--r-power` option, including `auto`. The six existing series retain their arithmetic mean settings. SVG metadata records the series in `ratioType` and omits divisor and power fields.
+- Restricted `--r-ratio-array` to six strictly increasing integers from 0 through 11. Automatic shifts for the radius target can still select later terms.
+
 ## 0.3.4 — 2026-12-30
 
 - Replaced `--r-divisor 66-over-sum` with `78-over-sum`. Each requested index contributes its value plus one, so index 0 has weight 1. The default divisor mode remains `chromatic`.

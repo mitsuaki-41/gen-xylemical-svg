@@ -35,7 +35,9 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(opts.cross_prob, 62)
         self.assertEqual(opts.max_r_percent, 24)
         self.assertEqual(opts.r_ratio_array, (0, 1, 3, 5, 7, 10))
-        self.assertEqual(opts.r_divisor, "chromatic")
+        self.assertEqual(opts.r_ratio_type, "chromatic")
+        self.assertEqual(opts.r_cycle_ratio, 6.5)
+        self.assertFalse(hasattr(opts, "r_power"))
         self.assertEqual(opts.slot_prob, 38)
         self.assertEqual(opts.bump_prob, 62)
         self.assertEqual(opts.snap_type, "center")
@@ -88,53 +90,67 @@ class CommandTests(unittest.TestCase):
 
             default = sample("default.svg")
             self.assertEqual(default, sample("explicit.svg", "--r-max-percent", "24"))
+            self.assertEqual(default, sample("chromatic.svg", "--r-ratio-type", "chromatic"))
+            self.assertEqual(default, sample("cycle.svg", "--r-cycle-ratio", "6.5"))
             self.assertEqual(default, sample("alias.svg", "--max-r-percent", "24"))
             custom = sample("custom.svg", "--r-max-percent", "38.5")
-            for data, percent, shift in ((default, "24", 7), (custom, "38.5", 11)):
+            for data, percent, shift in ((default, "24", 3), (custom, "38.5", 6)):
                 meta = ET.fromstring(data).find("{*}metadata")
                 self.assertEqual(meta.get("maxRPercent"), percent)
+                self.assertEqual(meta.get("cycleRatio"), "6.5")
                 ratios = tuple(map(float, meta.get("radiusRatios").split()))
-                expected = tuple(1.272 ** ((n + shift) / 2) for n in (0, 1, 3, 5, 7, 10))
-                self.assertEqual(ratios, expected)
+                self.assertEqual(meta.get("ratioArray"), "0 1 3 5 7 10")
+                self.assertNotIn("radiusIndices", meta.attrib)
+                for pitch, ratio in zip((0, 1, 3, 5, 7, 10), ratios):
+                    self.assertAlmostEqual(ratio, 6.5 ** ((shift + pitch) / 12))
                 self.assertAlmostEqual(float(meta.get("radiusUnit")), 9 / 2 ** .5)
 
     def test_ratio_array_cli_and_metadata(self):
         with tempfile.TemporaryDirectory() as temp:
             dest = Path(temp) / "custom.svg"
-            self.run_cli("-m", "gen_xylemical_svg", "--r-ratio-array", "0  2 3  4 5 7",
-                         "--seed", "0", "-o", dest)
+            self.run_cli("-m", "gen_xylemical_svg", "--r-ratio-array", "1  2 3  4 5 7",
+                         "--r-cycle-ratio", "2", "--seed", "0", "-o", dest)
             meta = ET.parse(dest).find("{*}metadata")
-            self.assertEqual(meta.get("ratioArray"), "0 2 3 4 5 7")
-            self.assertEqual(tuple(map(float, meta.get("radiusRatios").split())),
-                             tuple(1.272 ** ((10 + n) / 2) for n in (0, 2, 3, 4, 5, 7)))
+            self.assertEqual(meta.get("ratioArray"), "1 2 3 4 5 7")
+            self.assertEqual(meta.get("cycleRatio"), "2")
+            self.assertNotIn("radiusIndices", meta.attrib)
+            self.assertEqual(meta.get("ratioType"), "chromatic")
+            self.assertNotIn("ratioPower", meta.attrib)
+            self.assertNotIn("ratioPowerMode", meta.attrib)
+            ratios = tuple(map(float, meta.get("radiusRatios").split()))
+            self.assertEqual(len(ratios), 6)
+            for pitch, ratio in zip((1, 2, 3, 4, 5, 7), ratios):
+                self.assertAlmostEqual(ratio, 2 ** ((29 + pitch) / 12))
 
-    def test_radius_divisor_modes(self):
+    def test_cycle_ratio_for_chromatic_slots(self):
         with tempfile.TemporaryDirectory() as temp:
-            def sample(name, *args):
-                dest = Path(temp) / name
-                self.run_cli("-m", "gen_xylemical_svg", "--seed", "0", "-o", dest, *args)
-                return dest.read_bytes()
+            for mode, seed in (("closed", "0"), ("open", "3")):
+                dest = Path(temp) / f"{mode}.svg"
+                self.run_cli("-m", "gen_xylemical_svg", "--r-cycle-ratio", "4", "--seed", seed,
+                             "--slot-type", mode, "--slot-prob", "100", "--guides", "-o", dest)
+                svg = ET.parse(dest)
+                meta = svg.find("{*}metadata")
+                self.assertEqual(meta.get("cycleRatio"), "4")
+                ratios = tuple(map(float, meta.get("radiusRatios").split()))
+                self.assertAlmostEqual(ratios[-1] / ratios[0], 4 ** (10 / 12))
+                self.assertIsNotNone(svg.find(".//*[@id='slot-axis']"))
+                self.assertEqual(svg.find(".//*[@id='slot-mouth']") is not None, mode == "open")
 
-            default = sample("default.svg")
-            self.assertEqual(default, sample("chromatic.svg", "--r-divisor", "chromatic"))
-            self.assertEqual(ET.fromstring(default).find("{*}metadata").get("ratioDivisor"), "chromatic")
-            for mode, divisor in (("mean-gap", 7 / 5), ("rms-gap", (11 / 5) ** .5),
-                                  ("geometric-gap", 4 ** .2)):
-                with self.subTest(mode=mode):
-                    data = sample(f"{mode}.svg", "--r-divisor", mode, "--r-ratio-array", "0 2 3 4 5 7")
-                    meta = ET.fromstring(data).find("{*}metadata")
-                    self.assertEqual(meta.get("ratioDivisor"), mode)
-                    ratios = tuple(map(float, meta.get("radiusRatios").split()))
-                    self.assertAlmostEqual(ratios[-1] / ratios[0], 1.272 ** (7 / divisor))
-            weighted = sample("sum.svg", "--r-divisor", "78-over-sum")
-            meta = ET.fromstring(weighted).find("{*}metadata")
-            self.assertEqual(meta.get("ratioDivisor"), "78-over-sum")
-            self.assertEqual(meta.get("ratioArray"), "0 1 3 5 7 10")
-            self.assertEqual(tuple(map(float, meta.get("radiusRatios").split())),
-                             tuple(1.272 ** ((11 + n) / (78 / 32)) for n in (0, 1, 3, 5, 7, 10)))
+    def test_invalid_cycle_ratio(self):
+        with tempfile.TemporaryDirectory() as temp:
+            for args in (["1"], ["0"], ["-4"], ["nan"], ["inf"], ["4%"],
+                         ["4", "--r-ratio-type", "golden"]):
+                with self.subTest(args=args), redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                    main(["--r-cycle-ratio", *args, "-o", temp])
+            self.assertFalse(list(Path(temp).iterdir()))
+
+    def test_reject_removed_radius_power(self):
+        for value in ("auto", "1", "-1"):
+            with self.subTest(value=value), redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                parser().parse_args(["--r-power", value])
 
     def test_reject_invalid_ratio_array(self):
-        for value in ("", "0 1 2 3 4", "0 1 2 3 4 5 6", "0 1 1 4 7 9", "0 2 1 4 7 9",
+        for value in ("", "0 1 2 3 4 12", "0 1 2 3 4", "0 1 2 3 4 5 6", "0 1 1 4 7 9", "0 2 1 4 7 9",
                       "-1 0 1 2 3 4", "0 1 2.5 3 4 5", "0 1 2 3 4 5%"):
             with self.subTest(value=value), redirect_stderr(StringIO()), self.assertRaises(SystemExit):
                 main(["--r-ratio-array", value])
@@ -147,6 +163,8 @@ class CommandTests(unittest.TestCase):
                              "-o", out)
                 meta = ET.parse(out).find("{*}metadata")
                 self.assertEqual(meta.get("ratioType"), name)
+                self.assertNotIn("cycleRatio", meta.attrib)
+                self.assertNotIn("radiusIndices", meta.attrib)
                 self.assertEqual(len(meta.get("radiusRatios").split()), 6)
 
     def test_directional_edge_modes(self):
@@ -163,7 +181,7 @@ class CommandTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, redirect_stdout(StringIO()):
             def sample(name, *options):
                 dest = Path(temp) / f"{name}.svg"
-                self.assertEqual(main(["--seed", "3", "--density", "24", "--snap-type", "vertical-edge",
+                self.assertEqual(main(["--r-ratio-type", "golden", "--seed", "3", "--density", "24", "--snap-type", "vertical-edge",
                                        "--r-max-percent", "25", "-o", str(dest), *options]), 0)
                 return dest.read_bytes()
 
@@ -183,7 +201,7 @@ class CommandTests(unittest.TestCase):
     def test_clockwise_bump_and_guides(self):
         with tempfile.TemporaryDirectory() as temp:
             out = Path(temp) / "clockwise.svg"
-            self.run_cli("gen-xylemical-svg", "--rotation-direction", "cw", "--seed", "1", "--density", "24",
+            self.run_cli("gen-xylemical-svg", "--rotation-direction", "cw", "--r-ratio-type", "golden", "--seed", "1", "--density", "24",
                          "--guides", "-o", out)
             svg = ET.parse(out)
             meta = svg.find("{*}metadata")
@@ -196,7 +214,7 @@ class CommandTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             def run(name, *options):
                 dest = Path(temp) / f"{name}.svg"
-                self.run_cli("gen-xylemical-svg", "--seed", "8", "--grid-size", "20x10", "--r-ratio-array", "0 2 4 6 8 10",
+                self.run_cli("gen-xylemical-svg", "--r-ratio-type", "golden", "--seed", "8", "--grid-size", "20x10", "--r-ratio-array", "0 2 4 6 8 10",
                              "--r-max-percent", "25", "--cross-prob", "36", "--slot-prob", "100", "--bump-prob", "0",
                              "--snap-type", "vertical-edge", "--density", "24",
                              "--guides", "-o", dest, *options)
@@ -221,7 +239,7 @@ class CommandTests(unittest.TestCase):
 
     def test_diameter_outline_and_guides(self):
         with tempfile.TemporaryDirectory() as temp:
-            args = ["--seed", "1", "--density", "24", "--slot-prob", "100", "--bump-prob", "100", "--slot-type", "open",
+            args = ["--r-ratio-type", "golden", "--seed", "1", "--density", "24", "--slot-prob", "100", "--bump-prob", "100", "--slot-type", "open",
                     "--r-ratio-array", "0 2 4 6 8 10", "--slot-snap-type", "diameter", "--guides", "--stroke", "--unfill"]
             out = Path(temp) / "diameter.svg"
             self.run_cli("gen-xylemical-svg", *args, "-o", out)
@@ -243,7 +261,7 @@ class CommandTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             def run(name, *options):
                 dest = Path(temp) / name
-                self.run_cli("gen-xylemical-svg", "--seed", "37", "--r-max-percent", "25", "--slot-prob", "100",
+                self.run_cli("gen-xylemical-svg", "--r-ratio-type", "golden", "--seed", "37", "--r-max-percent", "25", "--slot-prob", "100",
                              "--bump-prob", "0", "--density", "24", "--guides", "-o", dest, *options)
                 return dest.read_bytes()
 
@@ -441,7 +459,7 @@ class CommandTests(unittest.TestCase):
     def test_reject_bad_parameters(self):
         for flag, value in [("--grid", "15x22"), ("--grid-size", "5"), ("--grid-size", "1x10"),
                             ("--array-ratio-array", "0 2 3 4 5 7"),
-                            ("--r-divisor", "invalid"), ("--r-divisor", "66-over-sum"),
+                            ("--euler-bias", "1"), ("--r-divisor", "chromatic"),
                             ("--rotation-direction", "inward"), ("--slot-snap-type", "invalid"),
                             ("--slot-type", "invalid"), ("--no-background", "off"),
                             ("--r-type", "invalid"), ("--ratio-type", "invalid"), ("--snap-type", "invalid"),

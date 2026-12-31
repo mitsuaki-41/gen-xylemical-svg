@@ -175,11 +175,13 @@ def render_svg(layout: Layout, seed: int, margin: float = 18,
     metadata = ET.SubElement(svg, "metadata", seed=str(seed), grid=grid.kind,
                              pegs=str(count), active=str(count), rType=grid.r_type,
                              ratioType=grid.r_ratio_type, snapType=grid.snap_type,
-                             ratioArray=" ".join(map(str, grid.r_ratio_array)), ratioDivisor=grid.r_divisor,
+                             ratioArray=" ".join(map(str, grid.r_ratio_array)),
                              maxRPercent=number(grid.max_r_percent), radiusUnit=number(grid.radius),
                              radiusRatios=" ".join(map(number, grid.ratios)),
                              slotSnapType=grid.slot_snap_type,
                              rotationDirection="cw" if layout.outer_turn == CW else "ccw")
+    if grid.r_ratio_type == "chromatic":
+        metadata.set("cycleRatio", number(grid.r_cycle_ratio))
     if layout.candidate_count:
         metadata.set("candidates", str(layout.candidate_count))
         metadata.set("foundation", str(len(layout.grid_snaps)))

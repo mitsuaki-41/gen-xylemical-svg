@@ -6,7 +6,7 @@ from collections import deque
 from dataclasses import dataclass
 from functools import cached_property
 from itertools import combinations, count, product, takewhile
-from math import acos, atan2, floor, isqrt, pi, prod, sqrt, tan, tau, ulp
+from math import acos, atan2, floor, frexp, isfinite, isqrt, ldexp, log, pi, sqrt, tan, tau, ulp
 from random import Random
 from typing import Iterator
 
@@ -16,12 +16,12 @@ from .geometry import (CCW, CW, EPS, Arc, Circle, InvalidPath, Line, Segment, Ve
 
 DEFAULT_MAX_R_PERCENT = 24
 DEFAULT_RATIO_ARRAY = (0, 1, 3, 5, 7, 10)
-DEFAULT_DIVISOR = "chromatic"
-DIVISOR_MODES = (DEFAULT_DIVISOR, "mean-gap", "rms-gap", "geometric-gap", "78-over-sum")
 GRID_TYPES = ("square", "triangle")
+CYCLE_STEPS = 12
+DEFAULT_CYCLE_RATIO = 6.5  # Half the default grid's 13 points per side.
 _BASES = {"golden": 1.272, "supergolden": 1.2106}
 _PRIMARY = {f"primary-{name}": base for name, base in _BASES.items()}
-RATIO_TYPES = (*_BASES, *_PRIMARY, "natural", "prime")
+RATIO_TYPES = ("chromatic", *_BASES, *_PRIMARY, "natural", "prime")
 
 
 def _primes() -> Iterator[int]:
@@ -36,59 +36,64 @@ def _primes() -> Iterator[int]:
                 yield n
 
 
-def _exponent_divisor(indices: tuple[int, ...], mode: str, factor: int) -> float:
-    """Use the requested indices before the grid-dependent shift."""
-    if mode == "chromatic":
-        # Including the closing interval gives 12 steps across six gaps.
-        return factor * (12 / len(indices))
-    if mode == "78-over-sum":
-        # Weight the twelve positions from 1 to 12, keeping series indices zero-based.
-        divisor = sum(range(1, 13)) / sum(i + 1 for i in indices)
-        return factor * divisor
-
-    gaps = [b - a for a, b in zip(indices, indices[1:])]
-    if mode == "mean-gap":
-        return factor * (sum(gaps) / len(gaps))
-    if mode == "rms-gap":
-        return factor * sqrt(sum(g * g for g in gaps) / len(gaps))
-    if mode == "geometric-gap":
-        return factor * prod(gaps) ** (1 / len(gaps))
-    raise ValueError("Unknown radius divisor mode")
+def _check_cycle_ratio(kind: str, ratio: float) -> None:
+    if not isfinite(ratio) or ratio <= 1:
+        raise ValueError("--r-cycle-ratio must be finite and greater than 1")
+    if kind != "chromatic" and ratio != DEFAULT_CYCLE_RATIO:
+        raise ValueError("--r-cycle-ratio requires --r-ratio-type chromatic")
 
 
-def _ratio_series(kind: str, indices: tuple[int, ...] = DEFAULT_RATIO_ARRAY,
-                  divisor_mode: str = DEFAULT_DIVISOR) -> Iterator[float]:
-    if kind == "natural":
+def _chromatic_ratio(index: int, ratio: float) -> float:
+    # Preserve exact doublings for the strict slot bridge diameter comparison.
+    mantissa, exponent = frexp(ratio)
+    if mantissa == .5:
+        octaves, step = divmod(index * (exponent - 1), CYCLE_STEPS)
+        return ldexp(2 ** (step / CYCLE_STEPS), octaves)
+    return ratio ** (index / CYCLE_STEPS)
+
+
+def _ratio_series(kind: str, cycle_ratio: float = DEFAULT_CYCLE_RATIO) -> Iterator[float]:
+    _check_cycle_ratio(kind, cycle_ratio)
+    if kind == "chromatic":
+        yield from (_chromatic_ratio(index, cycle_ratio) for index in count())
+    elif kind == "natural":
         yield from count(1)
-        return
     elif kind == "prime":
         yield from _primes()
-        return
-
-    divisor = _exponent_divisor(indices, divisor_mode, 6 if kind in _PRIMARY else 1)
-    if kind in _PRIMARY:
+    elif kind in _PRIMARY:
         base = _PRIMARY[kind]
-        # Six prime-exponent units span one ordinary step. Prime 2 starts at 1.
-        yield from (base ** ((p - 2) / divisor) for p in _primes())
+        yield from (base ** ((p - 2) / 12) for p in _primes())
     else:
         base = _BASES[kind]
-        yield from (base ** (n / divisor) for n in count())
+        yield from (base ** (n / 2) for n in count())
 
 
-def _check_ratio_array(indices: tuple[int, ...]) -> None:
-    if (len(indices) != 6 or any(type(i) is not int or i < 0 for i in indices)
+def _check_indices(indices: tuple[int, ...]) -> None:
+    if (len(indices) != 6 or any(type(i) is not int or not 0 <= i < CYCLE_STEPS for i in indices)
             or any(a >= b for a, b in zip(indices, indices[1:]))):
-        raise ValueError("--r-ratio-array requires six strictly increasing nonnegative integers")
+        raise ValueError("--r-ratio-array requires six strictly increasing integers from 0 to 11")
 
 
 def ratio_set(kind: str, span: float, max_r_percent: float = DEFAULT_MAX_R_PERCENT,
               indices: tuple[int, ...] = DEFAULT_RATIO_ARRAY,
-              divisor_mode: str = DEFAULT_DIVISOR) -> tuple[float, ...]:
-    """Shift all six indices together to place the largest radius nearest the target."""
-    _check_ratio_array(indices)
+              cycle_ratio: float = DEFAULT_CYCLE_RATIO) -> tuple[float, ...]:
+    """Select six ascending radius multipliers with the largest near the target."""
+    _check_indices(indices)
     target = span * (max_r_percent / 100)
+    if kind == "chromatic":
+        _check_cycle_ratio(kind, cycle_ratio)
+        # Fit the highest frequency to the target without changing pitch intervals.
+        shift = 0
+        if target > _chromatic_ratio(indices[-1], cycle_ratio):
+            lower = floor(CYCLE_STEPS * log(target) / log(cycle_ratio))
+            peak = min((lower, lower + 1), key=lambda i: abs(_chromatic_ratio(i, cycle_ratio) - target))
+            shift = max(0, peak - indices[-1])
+        values = tuple(_chromatic_ratio(shift + pitch, cycle_ratio) for pitch in indices)
+        if any(a >= b for a, b in zip(values, values[1:])):
+            raise ValueError("--r-cycle-ratio is too close to 1 for distinct radii")
+        return values
     levels: deque[float] = deque(maxlen=indices[-1] + 1)
-    for value in _ratio_series(kind, indices, divisor_mode):
+    for value in _ratio_series(kind, cycle_ratio):
         if len(levels) == levels.maxlen and abs(value - target) >= abs(levels[-1] - target):
             break
         levels.append(value)
@@ -112,18 +117,17 @@ class Grid:
     kind: str = "square"
     multiplier: float = 1
     r_type: str = "grid-perfect"
-    r_ratio_type: str = "golden"
+    r_ratio_type: str = "chromatic"
     snap_type: str = "center"
     slot_snap_type: str = "diameter"
     slot_type: str = "closed"
     max_r_percent: float = DEFAULT_MAX_R_PERCENT
     r_ratio_array: tuple[int, ...] = DEFAULT_RATIO_ARRAY
-    r_divisor: str = DEFAULT_DIVISOR
+    r_cycle_ratio: float = DEFAULT_CYCLE_RATIO
 
     def __post_init__(self):
-        _check_ratio_array(self.r_ratio_array)
-        if self.r_divisor not in DIVISOR_MODES:
-            raise ValueError("Unknown radius divisor mode")
+        _check_indices(self.r_ratio_array)
+        _check_cycle_ratio(self.r_ratio_type, self.r_cycle_ratio)
         if self.kind not in GRID_TYPES or min(self.cols, self.rows) < 2:
             raise ValueError("Expected a square or triangular grid of at least 2x2")
         if self.r_type not in ("area-equivalence", "grid-perfect") or self.r_ratio_type not in RATIO_TYPES:
@@ -158,7 +162,7 @@ class Grid:
         pitch = sqrt(3) / 2 if self.kind == "triangle" else 1
         short_side = min((self.cols - 1) * pitch, self.rows - 1)
         return ratio_set(self.r_ratio_type, short_side / self._radius_factor,
-                         self.max_r_percent, self.r_ratio_array, self.r_divisor)
+                         self.max_r_percent, self.r_ratio_array, self.r_cycle_ratio)
 
     @cached_property
     def radii(self) -> tuple[float, ...]:
@@ -172,7 +176,7 @@ class Grid:
     @cached_property
     def bridge_radii(self) -> tuple[float, ...]:
         """Include smaller series entries for the bridge in diameter mode."""
-        series = _ratio_series(self.r_ratio_type, self.r_ratio_array, self.r_divisor)
+        series = _ratio_series(self.r_ratio_type, self.r_cycle_ratio)
         smaller = takewhile(lambda k: k < self.ratios[0], series)
         return tuple(self.radius * k for k in smaller) + self.radii
 

@@ -20,9 +20,11 @@ from gen_xylemical_svg.render_svg import path_data, render_svg
 
 
 CONSECUTIVE = (0, 1, 2, 3, 4, 5)
-consecutive_grid = partial(Grid, r_ratio_array=CONSECUTIVE, r_divisor="mean-gap")
+# The seeded placement regressions below use the original golden radii.
+golden_grid = partial(Grid, r_ratio_type="golden")
+consecutive_grid = partial(golden_grid, r_ratio_array=CONSECUTIVE)
 # With a mean gap of two, each selected level multiplies the radius by the base.
-two_step_grid = partial(Grid, snap_type="vertical-edge", r_ratio_array=(0, 2, 4, 6, 8, 10))
+two_step_grid = partial(golden_grid, snap_type="vertical-edge", r_ratio_array=(0, 2, 4, 6, 8, 10))
 
 
 def decode_path(data):
@@ -178,6 +180,23 @@ class GeometryTests(unittest.TestCase):
         for a, b in zip(*versions):
             self.assertNotEqual(a, b)
 
+    def test_slot_placement_preserves_foundation_and_unique_snaps(self):
+        for mode, seed in (("closed", 2), ("closed", 0), ("open", 14), ("open", 4)):
+            grid = golden_grid(slot_type=mode)
+            glyph = generate(grid, 15, .62, seed, slot_prob=1)
+            base = generate(grid, 15, 0, seed)
+            self.assertEqual(glyph.grid_snaps, base.grid_snaps)
+            self.assertTrue(glyph.line_snaps)
+            self.assertEqual(len({(r.start, r.end) for r in glyph.line_snaps}), len(glyph.line_snaps))
+            for ref in glyph.line_snaps:
+                self.assertTrue(glyph.arc(ref.target).contains_angle(ref.point, 0))
+            self.assert_simple_c1(decode_path(path_data(glyph.path)))
+            if mode == "open":
+                self.assertIsNotNone(glyph.open_slot)
+            else:
+                self.assertIsNotNone(glyph.cutout)
+                self.assert_tangent_cutout(glyph, decode_path(path_data(glyph.cutout.path)))
+
     def test_direction_changes_snap_even_with_identical_base_circles(self):
         # Both traversals use the same sites and radii for this sparse sample.
         cw, ccw = (generate(two_step_grid(snap_type="center", max_r_percent=25), 2.5, .9, 10, d) for d in ("cw", "ccw"))
@@ -187,7 +206,7 @@ class GeometryTests(unittest.TestCase):
         self.assertEqual(ccw.line_snap.point, Vec(90, 118.8))
 
     def test_all_six_sizes_can_appear_on_one_outline(self):
-        grid = Grid(kind="triangle")
+        grid = golden_grid(kind="triangle")
         glyph = generate(grid, 24, .62, 2)
         ring = decode_path(path_data(glyph.path))
         self.assert_simple_c1(ring)
@@ -395,7 +414,7 @@ class GeometryTests(unittest.TestCase):
 
     def test_diameter_closed_slot(self):
         for kind, direction in product(("square", "triangle"), ("cw", "ccw")):
-            grid = Grid(kind=kind, slot_snap_type="diameter")
+            grid = golden_grid(kind=kind, slot_snap_type="diameter")
             glyph = generate(grid, 24, .62, 1, direction, slot_prob=1)
             self.assertIsNotNone(glyph.cutout)
             self.assert_tangent_cutout(glyph, decode_path(path_data(glyph.cutout.path)))
@@ -629,7 +648,7 @@ class GeometryTests(unittest.TestCase):
         for turn, mode in product((CW, CCW), ("corner", "tip")):
             endpoints, sources, ratios = set(), set(), set()
             for seed in range(24):
-                layout = Layout(Grid(slot_snap_type=mode), pegs, build_ring(pegs, [turn, turn]))
+                layout = Layout(golden_grid(slot_snap_type=mode), pegs, build_ring(pegs, [turn, turn]))
                 hole = layout.cutout = _cutout(layout, Random(seed))
                 self.assertIsNotNone(hole)
                 self.assert_tangent_cutout(layout, decode_path(path_data(hole.path)))
@@ -646,7 +665,7 @@ class GeometryTests(unittest.TestCase):
         for end, mode in product((Vec(300, 0), Vec(0, 300), Vec(180, 240)), ("corner", "tip")):
             with self.subTest(end=end, mode=mode):
                 pegs = [Circle(Vec(0, 0), 60), Circle(end, 60)]
-                layout = Layout(Grid(slot_snap_type=mode), pegs, build_ring(pegs, [CW, CW]))
+                layout = Layout(golden_grid(slot_snap_type=mode), pegs, build_ring(pegs, [CW, CW]))
                 layout.cutout = _cutout(layout, Random(0))
                 self.assertIsNotNone(layout.cutout)
                 self.assert_tangent_cutout(layout, decode_path(path_data(layout.cutout.path)))
@@ -654,7 +673,7 @@ class GeometryTests(unittest.TestCase):
     def test_cutout_tangent_guides_and_metadata(self):
         seed = 2
         for kind in ("square", "triangle"):
-            grid = Grid(kind=kind, snap_type="center", slot_snap_type="corner")
+            grid = golden_grid(kind=kind, snap_type="center", slot_snap_type="corner")
             glyph = generate(grid, 24, .38, seed, "cw", slot_prob=1, bump_prob=.4)
             hole = glyph.cutout
             self.assertIsNotNone(hole)
@@ -765,7 +784,7 @@ class LayoutTests(unittest.TestCase):
                 self.assertAlmostEqual((peg.center + direction * 3 - anchor).length(), 0)
         with self.assertRaises(ValueError):
             snap(Vec(1, 1), 2, Vec(.6, .8))
-        self.assertEqual(Grid().r_ratio_type, "golden")
+        self.assertEqual(Grid().r_ratio_type, "chromatic")
         self.assertEqual(Grid().snap_type, "center")
         self.assertEqual(Grid().slot_snap_type, "diameter")
         with self.assertRaises(ValueError):
@@ -779,82 +798,79 @@ class LayoutTests(unittest.TestCase):
             glyph = generate(grid, 38.2, 1, 8)
             self.assertTrue(all(p.radius in grid.radii for p in glyph.pegs))
 
-    def test_geometric_series_exponents(self):
+    def test_chromatic_octave_when_cycle_ratio_is_two(self):
+        terms = tuple(islice(_ratio_series("chromatic", 2), 120))
+        self.assertEqual(terms[0], 1)
+        self.assertEqual(terms[12], 2)
+        for i, value in enumerate(terms[:-12]):
+            self.assertEqual(terms[i + 12], 2 * value)
+            self.assertAlmostEqual(terms[i + 1] / value, 2 ** (1 / 12))
+
+    def test_default_chromatic_cycle_is_fixed_across_grids(self):
+        terms = tuple(islice(_ratio_series("chromatic"), 25))
+        self.assertEqual(terms[0], 1)
+        self.assertEqual(terms[12], 6.5)
+        self.assertEqual(terms[24], 6.5 ** 2)
+        for grid in (Grid(), Grid(17, 17, kind="triangle"), Grid(8, 23)):
+            self.assertEqual(grid.r_cycle_ratio, 6.5)
+            self.assertAlmostEqual(grid.radii[-1] / grid.radii[0], 6.5 ** (10 / 12))
+
+    def test_chromatic_cycle_ratio_controls_spacing_and_bridges(self):
+        terms = tuple(islice(_ratio_series("chromatic", 4), 80))
+        self.assertEqual(terms[12], 4)
+        for i in range(68):
+            self.assertEqual(terms[i + 6], 2 * terms[i])
+            self.assertEqual(terms[i + 12], 4 * terms[i])
+        for factor in (1.5, 2.75, 4):
+            for kind in ("square", "triangle"):
+                grid = Grid(17, 17, kind=kind, r_type="area-equivalence",
+                            r_ratio_array=(1, 2, 4, 7, 9, 11), r_cycle_ratio=factor)
+                series = tuple(islice(_ratio_series("chromatic", factor), 120))
+                target = .24 * 16 * grid.pitch
+                peak = min(range(11, len(series)), key=lambda i: abs(grid.radius * series[i] - target))
+                self.assertEqual(grid.r_ratio_array, (1, 2, 4, 7, 9, 11))
+                for pitch, radius in zip(grid.r_ratio_array, grid.radii):
+                    frequency = factor ** ((pitch - 1) / 12)
+                    self.assertAlmostEqual(radius / grid.radii[0], frequency)
+                    self.assertEqual(radius, grid.radius * series[peak - 11 + pitch])
+                self.assertEqual(grid.bridge_radii[:-6], tuple(grid.radius * v for v in series[:peak - 10]))
+
+    def test_near_uniform_cycle_selects_the_radius_target(self):
+        grid = Grid(r_cycle_ratio=1.00000001)
+        self.assertAlmostEqual(grid.radii[-1], .24 * 12 * grid.step, places=6)
+        self.assertEqual(len(set(grid.radii)), 6)
+
+    def test_chromatic_shift_preserves_frequency_ratios(self):
+        for indices in (Grid.r_ratio_array, (1, 2, 4, 7, 9, 11), (0, 2, 4, 6, 8, 10)):
+            for grid in (Grid(r_ratio_array=indices),
+                         Grid(17, 17, kind="triangle", r_type="area-equivalence", r_ratio_array=indices)):
+                for i, r in zip(indices, grid.radii):
+                    self.assertAlmostEqual(r / grid.radii[0], 6.5 ** ((i - indices[0]) / 12))
+                self.assertEqual(grid.bridge_radii[-6:], grid.radii)
+        with self.assertRaises(ValueError):
+            Grid(r_ratio_array=(0, 1, 2, 3, 4, 12))
+
+    def test_existing_series_preserve_arithmetic_mean_ratios(self):
         primes = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37)
+        self.assertEqual(tuple(islice(_ratio_series("prime"), 12)), primes)
+        self.assertEqual(tuple(islice(_ratio_series("natural"), 12)), tuple(range(1, 13)))
         for kind, base in (("golden", 1.272), ("supergolden", 1.2106)):
-            for indices in (Grid.r_ratio_array, CONSECUTIVE, (0, 2, 4, 7, 9, 11), (17, 19, 21, 23, 25, 27)):
-                gaps = [b - a for a, b in zip(indices, indices[1:])]
-                for mode, divisor in (("chromatic", 2), ("mean-gap", sum(gaps) / 5),
-                                      ("rms-gap", math.sqrt(sum(x**2 for x in gaps) / 5)),
-                                      ("geometric-gap", math.prod(gaps) ** .2)):
-                    with self.subTest(kind=kind, indices=indices, mode=mode):
-                        ordinary = tuple(islice(_ratio_series(kind, indices, mode), 16))
-                        self.assertEqual(ordinary, tuple(base ** (n / divisor) for n in range(16)))
-                        primary = "primary-" + kind
-                        terms = tuple(islice(_ratio_series(primary, indices, mode), len(primes)))
-                        self.assertEqual(terms, tuple(base ** ((p - 2) / (6 * divisor)) for p in primes))
-                        self.assertEqual(terms[0], 1.0)
-                        # The gap from 7 to 13 spans one ordinary geometric step.
-                        self.assertAlmostEqual(terms[5] / terms[3], ordinary[1], places=12)
-                        grid = Grid(2, 2, r_ratio_type=primary, r_ratio_array=indices, r_divisor=mode)
-                        series = tuple(islice(_ratio_series(primary, indices, mode), indices[-1] + 1))
-                        self.assertEqual(grid.ratios, tuple(series[i] for i in indices))
-
-    def test_chromatic_includes_closing_gap(self):
-        self.assertEqual(Grid().r_divisor, "chromatic")
-        for indices in (CONSECUTIVE, Grid.r_ratio_array, (2, 4, 6, 8, 9, 13)):
-            gaps = [b - a for a, b in zip(indices, indices[1:])]
-            gaps.append(indices[0] + 12 - indices[-1])
-            grid = Grid(r_ratio_array=indices)
-            self.assertAlmostEqual(grid.radii[-1] / grid.radii[0],
-                                   1.272 ** ((indices[-1] - indices[0]) / (sum(gaps) / 6)))
-
-    def test_gap_modes_share_divisor_with_bridge_radii(self):
-        for mode, divisor in (("chromatic", 2), ("rms-gap", math.sqrt(22 / 5)),
-                              ("geometric-gap", 24 ** .2)):
-            grid = Grid(r_divisor=mode)
-            self.assertLess(grid.bridge_radii[1], grid.radii[0])
-            self.assertAlmostEqual(grid.bridge_radii[1] / grid.radius, 1.272 ** (1 / divisor))
-            self.assertAlmostEqual(grid.radii[-1] / grid.radii[0], 1.272 ** (10 / divisor))
-
-    def test_sum_divisor_uses_one_based_weights_for_radii_and_bridges(self):
-        indices = (1, 2, 3, 5, 7, 10)
-        divisor = 78 / (2 + 3 + 4 + 6 + 8 + 11)
-        primes = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31)
-        for kind, base in (("golden", 1.272), ("supergolden", 1.2106)):
-            for name, terms in (
-                    (kind, [base ** (n / divisor) for n in range(11)]),
-                    ("primary-" + kind, [base ** ((p - 2) / (6 * divisor)) for p in primes])):
-                with self.subTest(series=name):
-                    grid = Grid(2, 2, r_ratio_type=name, r_ratio_array=indices, r_divisor="78-over-sum")
-                    self.assertEqual(grid.ratios, tuple(terms[i] for i in indices))
-                    self.assertEqual(grid.bridge_radii, (grid.radius,) + grid.radii)
-
-        shifted = Grid(r_divisor="78-over-sum")
-        earlier = tuple(shifted.radius * 1.272 ** (n / (78 / 32)) for n in range(11))
-        self.assertEqual(shifted.bridge_radii, earlier + shifted.radii)
-        for name in ("natural", "prime"):
-            self.assertEqual(Grid(r_ratio_type=name, r_divisor="78-over-sum").bridge_radii,
-                             Grid(r_ratio_type=name).bridge_radii)
-
-    def test_mean_gap_preserves_ordinary_radius_range(self):
-        arrays = (CONSECUTIVE, Grid.r_ratio_array, (0, 1, 2, 3, 4, 10),
-                  (0, 6, 7, 8, 9, 10), (1, 2, 4, 6, 8, 11), (0, 2, 4, 7, 9, 11))
-        for kind, base in (("golden", 1.272), ("supergolden", 1.2106)):
-            for indices in arrays:
-                with self.subTest(kind=kind, indices=indices):
-                    grid = Grid(r_ratio_type=kind, r_ratio_array=indices, r_divisor="mean-gap")
-                    self.assertAlmostEqual(grid.radii[-1] / grid.radii[0], base ** 5)
+            self.assertEqual(tuple(islice(_ratio_series(kind), 12)),
+                             tuple(base ** (n / 2) for n in range(12)))
+            self.assertEqual(tuple(islice(_ratio_series("primary-" + kind), 12)),
+                             tuple(base ** ((p - 2) / 12) for p in primes))
+            grid = Grid(r_ratio_type=kind)
+            self.assertAlmostEqual(grid.bridge_radii[1] / grid.radius, base ** .5)
 
     def test_oversized_initial_selection_keeps_grid_radius(self):
         indices = (1, 2, 3, 5, 7, 10)
         for kind, series in product(("square", "triangle"), RATIO_TYPES):
             with self.subTest(kind=kind, series=series):
                 grid = Grid(kind=kind, r_ratio_type=series, r_ratio_array=indices, max_r_percent=1)
-                terms = tuple(islice(_ratio_series(series, indices), indices[-1] + 1))
+                terms = tuple(islice(_ratio_series(series), indices[-1] + 1))
                 self.assertEqual(grid.ratios, tuple(terms[i] for i in indices))
                 self.assertGreater(grid.radii[-1], .01 * (grid.cols - 1) * grid.pitch)
-                self.assertEqual(grid.radii, tuple(grid.radius * terms[i] for i in indices))
+                self.assertEqual(grid.radii, tuple(grid.radius * ratio for ratio in grid.ratios))
                 self.assertEqual(grid.bridge_radii, (grid.radius * terms[0],) + grid.radii)
                 scaled = Grid(kind=kind, r_ratio_type=series, r_ratio_array=indices,
                               max_r_percent=1, multiplier=.5)
@@ -863,12 +879,12 @@ class LayoutTests(unittest.TestCase):
     def test_ratio_array_preserves_spacing_and_targets_short_side(self):
         indices = (0, 1, 3, 5, 7, 10)
         self.assertEqual(Grid().r_ratio_array, indices)
-        self.assertEqual(Grid().ratios, tuple(1.272 ** ((7 + i) / 2) for i in indices))
+        self.assertEqual(golden_grid().ratios, tuple(1.272 ** ((7 + i) / 2) for i in indices))
         self.assertEqual(Grid(2, 2, r_ratio_type="prime").ratios, (2, 3, 7, 13, 19, 31))
-        self.assertEqual(consecutive_grid().ratios, tuple(1.272 ** (4 + i) for i in CONSECUTIVE))
+        self.assertEqual(consecutive_grid().ratios, tuple(1.272 ** ((12 + i) / 2) for i in CONSECUTIVE))
         for name, kind, offsets in product(RATIO_TYPES, ("square", "triangle"),
-                                            (indices, CONSECUTIVE, (0, 2, 4, 6, 9, 12))):
-            series = tuple(islice(_ratio_series(name, offsets), 150))
+                                            (indices, CONSECUTIVE, (0, 2, 4, 6, 9, 11))):
+            series = tuple(islice(_ratio_series(name), 150))
             grid_for = partial(Grid, kind=kind, r_ratio_type=name, r_ratio_array=offsets)
             small = grid_for(13, 13)
             self.assertEqual(small.ratios, grid_for(13, 80).ratios)
@@ -897,7 +913,7 @@ class LayoutTests(unittest.TestCase):
     def test_foundation_keeps_five_largest_levels_after_correction(self):
         # Exercise corrections while reserving level 1 for later placements.
         for mode, seed in (("vertical-edge", 0), ("center", 10)):
-            grid = Grid(snap_type=mode) if mode == "vertical-edge" else two_step_grid(snap_type=mode)
+            grid = golden_grid(snap_type=mode) if mode == "vertical-edge" else two_step_grid(snap_type=mode)
             glyph = generate(grid, 24, .62, seed)
             self.assertTrue(glyph.supplements)
             self.assertTrue(all(glyph.pegs[i].radius in grid.radii[1:] for i in glyph.foundation))
@@ -909,7 +925,7 @@ class LayoutTests(unittest.TestCase):
     def test_max_r_percent_selects_a_usable_level(self):
         grid = Grid()
         self.assertEqual(grid.max_r_percent, 24)
-        base = generate(grid, 24, 0, 2)
+        base = generate(grid, 24, 0, 0)
         self.assertIn(grid.radii[-1], [p.radius for p in base.pegs])
         for percent in (0, -1, 101, math.nan, math.inf):
             with self.assertRaises(ValueError):
@@ -1110,9 +1126,9 @@ class LayoutTests(unittest.TestCase):
         self.assertIs(_supplement(original), original)
 
     def test_original_circles_and_anchors_only_for_resized_pegs(self):
-        cases = [(Grid(max_r_percent=25, snap_type="vertical-edge"), 5), (Grid(max_r_percent=25, snap_type="edge"), 1),
-                 (Grid(max_r_percent=25, snap_type="horizontal-edge"), 4), (Grid(max_r_percent=25, snap_type="center"), 0),
-                 (Grid(max_r_percent=25, kind="triangle"), 0)]
+        cases = [(golden_grid(max_r_percent=25, snap_type="vertical-edge"), 5), (golden_grid(max_r_percent=25, snap_type="edge"), 1),
+                 (golden_grid(max_r_percent=25, snap_type="horizontal-edge"), 4), (golden_grid(max_r_percent=25, snap_type="center"), 0),
+                 (golden_grid(max_r_percent=25, kind="triangle"), 0)]
         for grid, seed in cases:
             with self.subTest(grid=grid, seed=seed):
                 base = generate(grid, 24, 0, seed)
@@ -1147,7 +1163,7 @@ class LayoutTests(unittest.TestCase):
     def test_guides_only_show_snapped_pairs_and_the_slot_axis(self):
         for mode, seed, prob, chance in (("closed", 0, 0, 0), ("closed", 1, .62, 0),
                                          ("closed", 1, .62, 1), ("open", 1, .62, 1)):
-            grid = two_step_grid(slot_type=mode, snap_type="center") if mode == "open" else Grid()
+            grid = two_step_grid(slot_type=mode, snap_type="center") if mode == "open" else golden_grid()
             layout = generate(grid, 24, prob, seed, slot_prob=chance, bump_prob=1)
             root = ET.fromstring(render_svg(layout, seed, guides=True))
             pegs = layout.pegs

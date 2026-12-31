@@ -38,9 +38,9 @@ Files go to `output/xylemical-<seed>.svg` by default. **Existing files are prese
 | `--slot-snap-type` | `diameter` | Align the rounded end (`tip`) or a bounding box corner (`corner`), or set depth from a sampled bridge diameter (`diameter`). |
 | `--r-max-percent` | `24` | Target the largest radius as a percentage of the shorter grid span. Accepts numbers greater than 0 and up to 100. |
 | `--r-type`, `--r-scale` | `grid-perfect`, `1.0` | Choose the base radius formula (`grid-perfect` or `area-equivalence`) and scale. |
-| `--r-ratio-type` | `golden` | Choose `golden`, `supergolden`, `primary-golden`, `primary-supergolden`, `natural`, or `prime`. |
-| `--r-ratio-array` | `"0 1 3 5 7 10"` | Inspired by a hexatonic scale, six indices set the spacing of the radii. Quote the list of strictly increasing, nonnegative integers. |
-| `--r-divisor` | `chromatic` | Choose how the four exponential series space the radii. See the five modes below. |
+| `--r-ratio-type` | `chromatic` | Choose `chromatic`, `golden`, `supergolden`, `primary-golden`, `primary-supergolden`, `natural`, or `prime`. |
+| `--r-cycle-ratio` | `6.5` | Frequency and radius multiplier over 12 steps in `chromatic`. Accepts finite numbers above 1, including fractions. |
+| `--r-ratio-array` | `"0 1 3 5 7 10"` | Quote six strictly increasing integers from 0 to 11. In `chromatic`, higher pitches give larger circles. |
 | `--no-background` | off | Omit the white background, including the margin and the area behind any cutout. |
 | `--stroke` | off | Draw outlines around the glyph and its cutout. |
 | `--unfill` | off | Remove the fill. Combine with `--stroke` for outlines only. |
@@ -60,25 +60,20 @@ Use `--guides` to inspect the chosen circles. Unused candidates stay hidden. SVG
 
 The first stage repeats a size on at least one adjacent pair. Its circles stay within the five largest sizes, even after turn corrections. Later stages can use the smallest size for new circles. Each circle snapped to a center line in stage two has a strictly smaller radius than the next circle along the outline. An open slot can also use a separate bridge radius.
 
-The `--r-divisor` option sets D for the four exponential series. It leaves `natural` and `prime` unchanged. The default indices `0 1 3 5 7 10` have five gaps of 1, 2, 2, 2 and 3. Closing the cycle at 12 adds a sixth gap of 2.
+The default `chromatic` series treats the six input pitches as a hexatonic scale. Radius is proportional to frequency. Doubling the frequency doubles the radius.
 
-| Mode | Calculation | D for the default indices |
-| --- | --- | ---: |
-| `chromatic` (default) | Divide the 12 steps of a chromatic cycle by six intervals, including the closing gap. | 2 |
-| `mean-gap` | Average the five adjacent gaps. | 2 |
-| `rms-gap` | Take the root mean square of the five gaps. Larger gaps carry more weight. | 2.0976 |
-| `geometric-gap` | Take the fifth root of the product of the five gaps. | 1.8882 |
-| `78-over-sum` | Add 1 to each requested index, then divide 78 by the sum of those weights. | 2.4375 |
+The design keeps twelve equal logarithmic steps and stretches the cycle beyond an octave. The default multiplier of 6.5 comes from half the 13 points along one side of the default grid. It stays fixed when the grid size changes. Set `--r-cycle-ratio 2` for a standard octave.
 
-With `--r-divisor 78-over-sum`, the twelve weights from 1 through 12 sum to 78. The default indices give weights of 1, 2, 4, 6, 8 and 11, so D = 78 / 32. The radius series and `--r-ratio-array` still start at index 0.
+For pitch n, the default frequency ratio is `6.5 ** (n / 12)`. The default array `0 1 3 5 7 10` spans ten steps, so its largest circle has about 4.76 times the radius of its smallest. Set `--r-cycle-ratio 4` to double the radius every six steps.
 
-`chromatic` always keeps D at 2. For example, `--r-ratio-array "0 1 2 3 4 5"` gives D = 2 with `chromatic` and D = 1 with `mean-gap`. Pass `--r-divisor mean-gap` to reproduce the 0.3.1 default for custom arrays.
+```sh
+python3 gen-xylemical-svg --r-cycle-ratio 4 --slot-prob 100 --seed 0 --guides
+python3 gen-xylemical-svg --r-cycle-ratio 4 --slot-prob 100 --slot-type open --seed 3 --guides
+```
 
-For `golden` and `supergolden`, the multiplier at index n is `B ** (n / D)`, with B = 1.272 or 1.2106. With `mean-gap`, changing the gaps redistributes the intermediate sizes while keeping the largest radius `B ** 5` times the smallest. The `primary-` variants use `B ** ((p - 2) / (6 * D))`, where p is the prime at index n, starting with 2 at index 0. Their range varies with the prime gaps.
+The generator fits the largest radius to the `--r-max-percent` target on the shorter grid span. On the default 13×13 grid, the radii range from about 10.16 to 48.35 SVG units. Use `--r-scale 0.5` to halve all radii after selection.
 
-On the default 13×13 grid, the generator shifts all six indices by 7 for `golden`, giving radii from about 14.77 to 49.19 SVG units. The `--r-max-percent` target guides index selection. If the initial maximum already exceeds the target, the generator keeps the original indices and sizes. Use `--r-scale 0.5` to halve all radii after selection.
-
-The SVG metadata records the requested indices in `ratioArray`, the selected mode in `ratioDivisor`, the target in `maxRPercent`, and the six multipliers in `radiusRatios`. Multiply each by `radiusUnit` to recover the corresponding radius.
+SVG metadata records the series in `ratioType`, the original input in `ratioArray` and the chromatic frequency multiplier in `cycleRatio`. Multiply each entry in `radiusRatios` by `radiusUnit` to recover the selected radii in ascending order.
 
 Only the bridge of an open slot can use a radius outside the six selected sizes. In `diameter` mode, the bridge radius can come from earlier entries in the series. In `tip` and `corner` modes its diameter equals the gap between the wall and the edge.
 
@@ -87,7 +82,7 @@ Only the bridge of an open slot can use a radius outside the six selected sizes.
 A closed slot cuts a hole in the glyph. An open slot curves toward the next circle on the outline. A bump adds two rounded arcs before a concave arc. These commands generate a closed slot and an open slot with a bump.
 
 ```sh
-python3 gen-xylemical-svg --seed 0 --slot-prob 100 --bump-prob 0 --slot-snap-type tip --guides
+python3 gen-xylemical-svg --seed 8 --slot-prob 100 --bump-prob 0 --slot-snap-type tip --guides
 python3 gen-xylemical-svg --seed 1 --slot-type open --slot-prob 100 --bump-prob 100 --guides
 ```
 
