@@ -36,7 +36,8 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(opts.max_r_percent, 24)
         self.assertEqual(opts.r_ratio_array, (0, 1, 3, 5, 7, 10))
         self.assertEqual(opts.r_ratio_type, "chromatic")
-        self.assertEqual(opts.r_cycle_ratio, 6.5)
+        self.assertFalse(hasattr(opts, "chromatic_cycle_ratio"))
+        self.assertEqual(opts.r_mapping, "direct")
         self.assertFalse(hasattr(opts, "r_power"))
         self.assertEqual(opts.slot_prob, 38)
         self.assertEqual(opts.bump_prob, 62)
@@ -91,42 +92,46 @@ class CommandTests(unittest.TestCase):
             default = sample("default.svg")
             self.assertEqual(default, sample("explicit.svg", "--r-max-percent", "24"))
             self.assertEqual(default, sample("chromatic.svg", "--r-ratio-type", "chromatic"))
-            self.assertEqual(default, sample("cycle.svg", "--r-cycle-ratio", "6.5"))
+            self.assertEqual(default, sample("cycle.svg", "--chromatic-cycle-ratio", "6",
+                                             "--r-mapping", "direct"))
             self.assertEqual(default, sample("alias.svg", "--max-r-percent", "24"))
             custom = sample("custom.svg", "--r-max-percent", "38.5")
-            for data, percent, shift in ((default, "24", 3), (custom, "38.5", 6)):
+            for data, percent, shift in ((default, "24", 4), (custom, "38.5", 7)):
                 meta = ET.fromstring(data).find("{*}metadata")
                 self.assertEqual(meta.get("maxRPercent"), percent)
-                self.assertEqual(meta.get("cycleRatio"), "6.5")
+                self.assertEqual(meta.get("cycleRatio"), "6")
+                self.assertEqual(meta.get("radiusMapping"), "direct")
                 ratios = tuple(map(float, meta.get("radiusRatios").split()))
                 self.assertEqual(meta.get("ratioArray"), "0 1 3 5 7 10")
                 self.assertNotIn("radiusIndices", meta.attrib)
                 for pitch, ratio in zip((0, 1, 3, 5, 7, 10), ratios):
-                    self.assertAlmostEqual(ratio, 6.5 ** ((shift + pitch) / 12))
+                    self.assertAlmostEqual(ratio, 6 ** ((shift + pitch) / 12))
                 self.assertAlmostEqual(float(meta.get("radiusUnit")), 9 / 2 ** .5)
 
     def test_ratio_array_cli_and_metadata(self):
         with tempfile.TemporaryDirectory() as temp:
             dest = Path(temp) / "custom.svg"
             self.run_cli("-m", "gen_xylemical_svg", "--r-ratio-array", "1  2 3  4 5 7",
-                         "--r-cycle-ratio", "2", "--seed", "0", "-o", dest)
+                         "--chromatic-cycle-ratio", "2", "--r-mapping", "inverse",
+                         "--seed", "0", "-o", dest)
             meta = ET.parse(dest).find("{*}metadata")
             self.assertEqual(meta.get("ratioArray"), "1 2 3 4 5 7")
             self.assertEqual(meta.get("cycleRatio"), "2")
+            self.assertEqual(meta.get("radiusMapping"), "inverse")
             self.assertNotIn("radiusIndices", meta.attrib)
             self.assertEqual(meta.get("ratioType"), "chromatic")
             self.assertNotIn("ratioPower", meta.attrib)
             self.assertNotIn("ratioPowerMode", meta.attrib)
             ratios = tuple(map(float, meta.get("radiusRatios").split()))
             self.assertEqual(len(ratios), 6)
-            for pitch, ratio in zip((1, 2, 3, 4, 5, 7), ratios):
-                self.assertAlmostEqual(ratio, 2 ** ((29 + pitch) / 12))
+            for pitch, ratio in zip((1, 2, 3, 4, 5, 7), reversed(ratios)):
+                self.assertAlmostEqual(ratio, 8 / 2 ** ((pitch - 1) / 12))
 
     def test_cycle_ratio_for_chromatic_slots(self):
         with tempfile.TemporaryDirectory() as temp:
             for mode, seed in (("closed", "0"), ("open", "3")):
                 dest = Path(temp) / f"{mode}.svg"
-                self.run_cli("-m", "gen_xylemical_svg", "--r-cycle-ratio", "4", "--seed", seed,
+                self.run_cli("-m", "gen_xylemical_svg", "--chromatic-cycle-ratio", "4", "--seed", seed,
                              "--slot-type", mode, "--slot-prob", "100", "--guides", "-o", dest)
                 svg = ET.parse(dest)
                 meta = svg.find("{*}metadata")
@@ -138,10 +143,19 @@ class CommandTests(unittest.TestCase):
 
     def test_invalid_cycle_ratio(self):
         with tempfile.TemporaryDirectory() as temp:
-            for args in (["1"], ["0"], ["-4"], ["nan"], ["inf"], ["4%"],
-                         ["4", "--r-ratio-type", "golden"]):
-                with self.subTest(args=args), redirect_stderr(StringIO()), self.assertRaises(SystemExit):
-                    main(["--r-cycle-ratio", *args, "-o", temp])
+            for value in ("1", "0", "-4", "nan", "inf", "4%"):
+                with self.subTest(value=value), redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                    main(["--chromatic-cycle-ratio", value, "-o", temp])
+            self.assertFalse(list(Path(temp).iterdir()))
+
+    def test_cycle_ratio_requires_chromatic_even_for_default_value(self):
+        with tempfile.TemporaryDirectory() as temp:
+            for value in ("6", "4"):
+                with self.subTest(value=value):
+                    with redirect_stderr(StringIO()) as err, self.assertRaises(SystemExit) as exc:
+                        main(["--chromatic-cycle-ratio", value, "--r-ratio-type", "golden", "-o", temp])
+                    self.assertEqual(exc.exception.code, 2)
+                    self.assertIn("--chromatic-cycle-ratio requires --r-ratio-type chromatic", err.getvalue())
             self.assertFalse(list(Path(temp).iterdir()))
 
     def test_reject_removed_radius_power(self):
@@ -155,17 +169,20 @@ class CommandTests(unittest.TestCase):
             with self.subTest(value=value), redirect_stderr(StringIO()), self.assertRaises(SystemExit):
                 main(["--r-ratio-array", value])
 
-    def test_primary_ratio_options(self):
+    def test_non_chromatic_mapping_and_metadata(self):
         with tempfile.TemporaryDirectory() as temp:
-            for name in ("primary-golden", "primary-supergolden"):
-                out = Path(temp) / f"{name}.svg"
-                self.run_cli("-m", "gen_xylemical_svg", "--r-ratio-type", name, "--seed", "5",
-                             "-o", out)
-                meta = ET.parse(out).find("{*}metadata")
-                self.assertEqual(meta.get("ratioType"), name)
-                self.assertNotIn("cycleRatio", meta.attrib)
-                self.assertNotIn("radiusIndices", meta.attrib)
-                self.assertEqual(len(meta.get("radiusRatios").split()), 6)
+            for name in ("golden", "supergolden", "primary-golden", "primary-supergolden", "natural", "prime"):
+                for mapping in ("direct", "inverse"):
+                    with self.subTest(series=name, mapping=mapping):
+                        out = Path(temp) / f"{name}-{mapping}.svg"
+                        self.run_cli("-m", "gen_xylemical_svg", "--r-ratio-type", name,
+                                     "--r-mapping", mapping, "--seed", "5", "-o", out)
+                        meta = ET.parse(out).find("{*}metadata")
+                        self.assertEqual(meta.get("ratioType"), name)
+                        self.assertNotIn("cycleRatio", meta.attrib)
+                        self.assertEqual(meta.get("radiusMapping"), mapping)
+                        self.assertNotIn("radiusIndices", meta.attrib)
+                        self.assertEqual(len(meta.get("radiusRatios").split()), 6)
 
     def test_directional_edge_modes(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -460,6 +477,8 @@ class CommandTests(unittest.TestCase):
         for flag, value in [("--grid", "15x22"), ("--grid-size", "5"), ("--grid-size", "1x10"),
                             ("--array-ratio-array", "0 2 3 4 5 7"),
                             ("--euler-bias", "1"), ("--r-divisor", "chromatic"),
+                            ("--chromatic-mapping", "direct"), ("--chromatic-mapping", "frequency"),
+                            ("--r-mapping", "frequency"), ("--r-mapping", "string-length"), ("--r-cycle-ratio", "6"),
                             ("--rotation-direction", "inward"), ("--slot-snap-type", "invalid"),
                             ("--slot-type", "invalid"), ("--no-background", "off"),
                             ("--r-type", "invalid"), ("--ratio-type", "invalid"), ("--snap-type", "invalid"),

@@ -39,8 +39,9 @@ Files go to `output/xylemical-<seed>.svg` by default. **Existing files are prese
 | `--r-max-percent` | `24` | Target the largest radius as a percentage of the shorter grid span. Accepts numbers greater than 0 and up to 100. |
 | `--r-type`, `--r-scale` | `grid-perfect`, `1.0` | Choose the base radius formula (`grid-perfect` or `area-equivalence`) and scale. |
 | `--r-ratio-type` | `chromatic` | Choose `chromatic`, `golden`, `supergolden`, `primary-golden`, `primary-supergolden`, `natural`, or `prime`. |
-| `--r-cycle-ratio` | `6.5` | Frequency and radius multiplier over 12 steps in `chromatic`. Accepts finite numbers above 1, including fractions. |
-| `--r-ratio-array` | `"0 1 3 5 7 10"` | Quote six strictly increasing integers from 0 to 11. In `chromatic`, higher pitches give larger circles. |
+| `--chromatic-cycle-ratio` | `6` | Frequency multiplier over 12 steps in `chromatic`. Accepts finite numbers above 1, including fractions. |
+| `--r-mapping` | `direct` | Map any series to radii in direct or inverse proportion (`direct` or `inverse`). |
+| `--r-ratio-array` | `"0 1 3 5 7 10"` | Quote six strictly increasing integers from 0 to 11. |
 | `--no-background` | off | Omit the white background, including the margin and the area behind any cutout. |
 | `--stroke` | off | Draw outlines around the glyph and its cutout. |
 | `--unfill` | off | Remove the fill. Combine with `--stroke` for outlines only. |
@@ -60,20 +61,22 @@ Use `--guides` to inspect the chosen circles. Unused candidates stay hidden. SVG
 
 The first stage repeats a size on at least one adjacent pair. Its circles stay within the five largest sizes, even after turn corrections. Later stages can use the smallest size for new circles. Each circle snapped to a center line in stage two has a strictly smaller radius than the next circle along the outline. An open slot can also use a separate bridge radius.
 
-The default `chromatic` series treats the six input pitches as a hexatonic scale. Radius is proportional to frequency. Doubling the frequency doubles the radius.
+All seven series support `--r-mapping direct` and `--r-mapping inverse`. In direct mode, doubling a series value doubles the radius. In inverse mode, doubling it halves the radius. Both modes keep the same smallest and largest radii. The four intermediate sizes can change.
 
-The design keeps twelve equal logarithmic steps and stretches the cycle beyond an octave. The default multiplier of 6.5 comes from half the 13 points along one side of the default grid. It stays fixed when the grid size changes. Set `--r-cycle-ratio 2` for a standard octave.
+The default `chromatic` series treats the six input pitches as a hexatonic scale. Here `direct` follows frequency and `inverse` follows string length at fixed tension and linear density. The frequency multiplier defaults to 6 over twelve steps. The default array spans ten steps, so the largest radius is about 4.45 times the smallest in either mode.
 
-For pitch n, the default frequency ratio is `6.5 ** (n / 12)`. The default array `0 1 3 5 7 10` spans ten steps, so its largest circle has about 4.76 times the radius of its smallest. Set `--r-cycle-ratio 4` to double the radius every six steps.
+Use `--chromatic-cycle-ratio 2` for a standard octave or `--chromatic-cycle-ratio 6.5` to reproduce the 0.4.0 defaults with direct mapping. Omit this option for other series.
+
+Compare both mappings with the same seed and radius series.
 
 ```sh
-python3 gen-xylemical-svg --r-cycle-ratio 4 --slot-prob 100 --seed 0 --guides
-python3 gen-xylemical-svg --r-cycle-ratio 4 --slot-prob 100 --slot-type open --seed 3 --guides
+python3 gen-xylemical-svg --seed 0 --guides --r-ratio-type golden --r-mapping direct
+python3 gen-xylemical-svg --seed 0 --guides --r-ratio-type golden --r-mapping inverse
 ```
 
-The generator fits the largest radius to the `--r-max-percent` target on the shorter grid span. On the default 13×13 grid, the radii range from about 10.16 to 48.35 SVG units. Use `--r-scale 0.5` to halve all radii after selection.
+The generator fits the largest radius to the `--r-max-percent` target on the shorter grid span. On the default 13×13 grid, the radii range from about 11.56 to 51.47 SVG units. Use `--r-scale 0.5` to halve all radii after selection.
 
-SVG metadata records the series in `ratioType`, the original input in `ratioArray` and the chromatic frequency multiplier in `cycleRatio`. Multiply each entry in `radiusRatios` by `radiusUnit` to recover the selected radii in ascending order.
+SVG metadata records the series in `ratioType`, the mapping in `radiusMapping`, and the original input in `ratioArray`. For `chromatic`, it also records `cycleRatio`. Multiply each entry in `radiusRatios` by `radiusUnit` to recover the selected radii in ascending order.
 
 Only the bridge of an open slot can use a radius outside the six selected sizes. In `diameter` mode, the bridge radius can come from earlier entries in the series. In `tip` and `corner` modes its diameter equals the gap between the wall and the edge.
 
@@ -83,7 +86,7 @@ A closed slot cuts a hole in the glyph. An open slot curves toward the next circ
 
 ```sh
 python3 gen-xylemical-svg --seed 8 --slot-prob 100 --bump-prob 0 --slot-snap-type tip --guides
-python3 gen-xylemical-svg --seed 1 --slot-type open --slot-prob 100 --bump-prob 100 --guides
+python3 gen-xylemical-svg --seed 11 --slot-type open --slot-prob 100 --bump-prob 100 --guides
 ```
 
 The default `diameter` mode sets slot depth from a sampled bridge diameter plus the radius of the rounded end. Use `--slot-snap-type tip` to align the tip of that end with the target or `--slot-snap-type corner` to align a corner of the slot’s bounding rectangle.

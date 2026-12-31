@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Renamed `--r-cycle-ratio` to `--chromatic-cycle-ratio` and changed the default from 6.5 to 6.
+- Added `--r-mapping direct|inverse` for all seven radius series. The default `direct` preserves the original radii. The `inverse` option takes scaled reciprocals while preserving the smallest and largest radii. SVG metadata records `radiusMapping` for every series.
+- Replaced the experimental `--chromatic-mapping frequency` and `--chromatic-mapping string-length` with `--r-mapping direct` and `--r-mapping inverse`, respectively. Only `chromatic` accepts `--chromatic-cycle-ratio`.
+
 ## 0.4.0 — 2026-12-31
 
 - Added `chromatic` as the default `--r-ratio-type`. Radii follow frequency ratios directly in input pitch order. SVG metadata keeps the input pitches in `ratioArray`. Use `--r-ratio-type golden` for the previous default spacing.

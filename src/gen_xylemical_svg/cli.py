@@ -11,7 +11,7 @@ from itertools import count
 from pathlib import Path
 from typing import Iterator
 
-from .layout import (DEFAULT_BUMP_PERCENT, DEFAULT_SLOT_PERCENT, GRID_TYPES, RATIO_TYPES,
+from .layout import (DEFAULT_BUMP_PERCENT, DEFAULT_SLOT_PERCENT, GRID_TYPES, RADIUS_MAPPINGS, RATIO_TYPES,
                      SLOT_SNAP_TYPES, SLOT_TYPES, SNAP_TYPES, Grid, generate)
 from .render_svg import render_svg
 
@@ -57,14 +57,15 @@ def parser() -> argparse.ArgumentParser:
                      default=Grid.r_type, help="Base radius formula")
     cli.add_argument("--r-ratio-type", "--ratio-type", choices=RATIO_TYPES, default=Grid.r_ratio_type,
                      help="Radius series. Chromatic uses 12 equally spaced logarithmic steps")
-    cli.add_argument("--r-cycle-ratio", type=float, default=Grid.r_cycle_ratio, metavar="FACTOR",
-                     help="Frequency and radius multiplier over 12 chromatic steps. "
-                          "Use a number above 1, such as 2 for an octave")
+    cli.add_argument("--r-mapping", choices=RADIUS_MAPPINGS, default=Grid.r_mapping,
+                     help="Map any series directly or inversely to radii, keeping the same range")
+    cli.add_argument("--chromatic-cycle-ratio", type=float, default=argparse.SUPPRESS, metavar="FACTOR",
+                     help="Chromatic only. Frequency multiplier over 12 steps. Use a number "
+                          f"above 1, such as 2 for an octave (default: {Grid.r_cycle_ratio:g})")
     cli.add_argument("--r-ratio-array", type=_ratio_array, metavar='"INDICES"',
                      default=" ".join(map(str, Grid.r_ratio_array)),
                      help="Six increasing indices from 0 to 11 in one quoted string. "
-                          "Chromatic maps the frequencies of this hexatonic scale "
-                          "directly to radii. Higher pitches give larger circles")
+                          "Chromatic treats these as pitches in a hexatonic scale")
     cli.add_argument("--snap-type", choices=SNAP_TYPES, default=Grid.snap_type,
                      help="First-stage grid anchor. edge mixes both axes, horizontal-edge uses left/right, "
                           "vertical-edge uses top/bottom")
@@ -146,6 +147,8 @@ def main(argv: list[str] | None = None) -> int:
         cli.print_help()
         return 0
     opts = cli.parse_args(args)
+    if opts.r_ratio_type != "chromatic" and hasattr(opts, "chromatic_cycle_ratio"):
+        cli.error("--chromatic-cycle-ratio requires --r-ratio-type chromatic")
     for key in ("grid_step", "r_scale", "margin", "density", "stroke_width"):
         value = getattr(opts, key)
         if not math.isfinite(value) or value < 0:
@@ -159,7 +162,8 @@ def main(argv: list[str] | None = None) -> int:
                     r_type=opts.r_type, r_ratio_type=opts.r_ratio_type, snap_type=opts.snap_type,
                     slot_snap_type=opts.slot_snap_type, slot_type=opts.slot_type,
                     max_r_percent=opts.max_r_percent, r_ratio_array=opts.r_ratio_array,
-                    r_cycle_ratio=opts.r_cycle_ratio)
+                    r_cycle_ratio=getattr(opts, "chromatic_cycle_ratio", Grid.r_cycle_ratio),
+                    r_mapping=opts.r_mapping)
         seeds, advance = seed_sequence(getattr(opts, "seed", None))
         # A literal single filename never varies with the seed. Suffix it on collision.
         if opts.count == 1 and opts.out.suffix.lower() == ".svg" and not opts.out.is_dir():

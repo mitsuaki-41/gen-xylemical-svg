@@ -182,6 +182,7 @@ def render_svg(layout: Layout, seed: int, margin: float = 18,
                              rotationDirection="cw" if layout.outer_turn == CW else "ccw")
     if grid.r_ratio_type == "chromatic":
         metadata.set("cycleRatio", number(grid.r_cycle_ratio))
+    metadata.set("radiusMapping", grid.r_mapping)
     if layout.candidate_count:
         metadata.set("candidates", str(layout.candidate_count))
         metadata.set("foundation", str(len(layout.grid_snaps)))

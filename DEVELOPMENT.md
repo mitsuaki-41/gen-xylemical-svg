@@ -37,17 +37,19 @@ The base radius equals G times the coefficient below times the positive `--r-sca
 | `grid-perfect` | 1/(2√2) | √3/6 |
 | `area-equivalence` | 0.3536 | 0.2625 |
 
-The six entries in `--r-ratio-array` are strictly increasing integers from 0 to 11. The generator preserves their order. In `chromatic`, each pitch n has frequency ratio `C ** (n / 12)`. The radius scales directly with this ratio, so the highest pitch gives the largest circle.
+The six entries in `--r-ratio-array` are strictly increasing integers from 0 to 11. The generator preserves their order in the input and SVG metadata. All seven series support `--r-mapping`.
 
-All seven series add the same integer shift k ≥ 0 to each input index. Choose the shift whose largest radius comes closest to `--r-max-percent` of the shorter grid span, preferring the smaller shift in a tie. The shifted indices can exceed 11. In the primary series, the shift selects prime indices before the generator subtracts 2 from each prime.
+Each series fits its largest radius to `--r-max-percent` of the shorter grid span, preferring the smaller radius in a tie. The six non-chromatic series add the same integer shift k ≥ 0 to each input index. The shifted indices can exceed 11. In the primary series, the shift selects prime indices before the generator subtracts 2 from each prime.
 
 Measure the span as the smaller of (columns − 1) × horizontal pitch and (rows − 1) × G. Turn corrections and slot bends move down one selected level, skipping omitted terms.
 
-Let n be the zero-based series index and p the corresponding prime in 2, 3, 5, 7, 11, …. For `chromatic`, C is the finite multiplier from `--r-cycle-ratio`, greater than 1. The fixed default of 6.5 takes its value from 13 / 2 on the reference grid. Other grid sizes keep the same default.
+The CLI uses `argparse.SUPPRESS` for `--chromatic-cycle-ratio` to reject explicit values for other series, including the default value.
+
+Let n be the zero-based series index and p the corresponding prime in 2, 3, 5, 7, 11, …. For `chromatic`, C is the finite multiplier from `--chromatic-cycle-ratio`, greater than 1 and defaulting to 6 on every grid.
 
 | Series | Multiplier |
 | --- | --- |
-| `chromatic` (default) | `C ** (n / 12)` |
+| `chromatic` | `C ** (n / 12)` |
 | `golden` | `1.272 ** (n / 2)` |
 | `supergolden` | `1.2106 ** (n / 2)` |
 | `primary-golden` | `1.272 ** ((p - 2) / 12)` |
@@ -55,7 +57,11 @@ Let n be the zero-based series index and p the corresponding prime in 2, 3, 5, 7
 | `natural` | `n + 1` |
 | `prime` | `p` |
 
-For `chromatic`, compare the two steps around the logarithm of the target in linear units. This avoids scanning a long series when C is close to 1. The common shift cancels in the ratio of any two radii, giving `r(j) / r(i) = C ** ((j - i) / 12)`. If adjacent values coincide at floating-point precision, generation stops with a diagnostic.
+For `chromatic`, choose a peak index P at least as large as the highest pitch. Compare the two steps around the logarithm of the target in linear units. This avoids scanning a long series when C is close to 1. The largest multiplier is `C ** (P / 12)` in both modes.
+
+The default `direct` mapping uses the six selected multipliers unchanged. For `inverse`, each multiplier x becomes `min × max / x`, where min and max are the endpoints after grid fitting. This reflects the values about their geometric mean on a logarithmic scale. Placement uses the result in ascending order. Earlier bridge terms below the minimum stay unchanged.
+
+For the geometric progressions `chromatic`, `golden`, and `supergolden`, reflecting an index n to `first + last − n` gives the same reciprocal mapping while keeping the exponent integral in series steps. The other four series use the selected values directly in the reciprocal formula. In particular, reflecting prime indices would give different results. The implementation preserves both endpoints exactly.
 
 For powers of two, split the exponent into whole octaves and a remainder. Applying the octave factor with `ldexp` keeps doublings exact, including every six steps for C = 4. The bridge series uses the same multiplier to preserve strict diameter comparisons.
 
@@ -199,6 +205,7 @@ Circle indices start at zero in the order of the `pegs` layer. Changing traversa
 | `ratioArray` | Six original input indices |
 | `ratioType` | Selected radius series, defaulting to `chromatic` |
 | `cycleRatio` | Frequency multiplier over 12 ascending pitch steps, recorded only for `chromatic` |
+| `radiusMapping` | `direct` or `inverse` for every series |
 | `radiusUnit` | Grid base radius in SVG units including `--r-scale` |
 | `radiusRatios` | Six selected multipliers in ascending order, separated by spaces |
 | `<snap start="…" end="…" target="…" x="…" y="…"/>` | Initial circle pair, tangent circle index, and snap coordinates |

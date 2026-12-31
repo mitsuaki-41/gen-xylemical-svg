@@ -809,11 +809,12 @@ class LayoutTests(unittest.TestCase):
     def test_default_chromatic_cycle_is_fixed_across_grids(self):
         terms = tuple(islice(_ratio_series("chromatic"), 25))
         self.assertEqual(terms[0], 1)
-        self.assertEqual(terms[12], 6.5)
-        self.assertEqual(terms[24], 6.5 ** 2)
+        self.assertEqual(terms[12], 6)
+        self.assertEqual(terms[24], 36)
         for grid in (Grid(), Grid(17, 17, kind="triangle"), Grid(8, 23)):
-            self.assertEqual(grid.r_cycle_ratio, 6.5)
-            self.assertAlmostEqual(grid.radii[-1] / grid.radii[0], 6.5 ** (10 / 12))
+            self.assertEqual(grid.r_cycle_ratio, 6)
+            self.assertEqual(grid.r_mapping, "direct")
+            self.assertAlmostEqual(grid.radii[-1] / grid.radii[0], 6 ** (10 / 12))
 
     def test_chromatic_cycle_ratio_controls_spacing_and_bridges(self):
         terms = tuple(islice(_ratio_series("chromatic", 4), 80))
@@ -824,7 +825,7 @@ class LayoutTests(unittest.TestCase):
         for factor in (1.5, 2.75, 4):
             for kind in ("square", "triangle"):
                 grid = Grid(17, 17, kind=kind, r_type="area-equivalence",
-                            r_ratio_array=(1, 2, 4, 7, 9, 11), r_cycle_ratio=factor)
+                            r_ratio_array=(1, 2, 4, 7, 9, 11), r_cycle_ratio=factor, r_mapping="direct")
                 series = tuple(islice(_ratio_series("chromatic", factor), 120))
                 target = .24 * 16 * grid.pitch
                 peak = min(range(11, len(series)), key=lambda i: abs(grid.radius * series[i] - target))
@@ -840,15 +841,40 @@ class LayoutTests(unittest.TestCase):
         self.assertAlmostEqual(grid.radii[-1], .24 * 12 * grid.step, places=6)
         self.assertEqual(len(set(grid.radii)), 6)
 
-    def test_chromatic_shift_preserves_frequency_ratios(self):
-        for indices in (Grid.r_ratio_array, (1, 2, 4, 7, 9, 11), (0, 2, 4, 6, 8, 10)):
-            for grid in (Grid(r_ratio_array=indices),
-                         Grid(17, 17, kind="triangle", r_type="area-equivalence", r_ratio_array=indices)):
-                for i, r in zip(indices, grid.radii):
-                    self.assertAlmostEqual(r / grid.radii[0], 6.5 ** ((i - indices[0]) / 12))
+    def test_chromatic_mappings_preserve_pitch_order_and_radius_range(self):
+        arrays = (Grid.r_ratio_array, (1, 2, 4, 7, 9, 11), (0, 2, 4, 6, 8, 10))
+        for indices, factor, kind in product(arrays, (2, 3.24, 4, 6, 6.5), ("square", "triangle")):
+            make = partial(Grid, 17, 17, kind=kind, r_type="area-equivalence",
+                           r_ratio_array=indices, r_cycle_ratio=factor)
+            direct, inverse = make(r_mapping="direct"), make(r_mapping="inverse")
+            self.assertEqual(direct.r_ratio_array, inverse.r_ratio_array)
+            self.assertEqual(inverse.r_ratio_array, indices)
+            self.assertEqual(direct.radii[::5], inverse.radii[::5])
+            self.assertEqual(direct.bridge_radii[:-6], inverse.bridge_radii[:-6])
+            for pitch, frequency, length in zip(indices, direct.radii, reversed(inverse.radii)):
+                ratio = factor ** ((pitch - indices[0]) / 12)
+                self.assertAlmostEqual(frequency / direct.radii[0], ratio)
+                self.assertAlmostEqual(length / inverse.radii[-1], 1 / ratio)
+            for grid in (direct, inverse):
                 self.assertEqual(grid.bridge_radii[-6:], grid.radii)
         with self.assertRaises(ValueError):
+            Grid(r_mapping="invalid")
+        with self.assertRaises(ValueError):
             Grid(r_ratio_array=(0, 1, 2, 3, 4, 12))
+
+    def test_inverse_mapping_reflects_selected_radii_after_grid_shift(self):
+        indices = (1, 2, 4, 5, 7, 11)
+        for series, size in product(RATIO_TYPES, (5, 80)):
+            with self.subTest(series=series, size=size):
+                make = partial(Grid, size, size, r_ratio_type=series, r_ratio_array=indices)
+                direct, inverse = make(), make(r_mapping="inverse")
+                self.assertEqual(inverse.r_ratio_array, indices)
+                self.assertEqual(direct.radii[::5], inverse.radii[::5])
+                self.assertEqual(direct.bridge_radii[:-6], inverse.bridge_radii[:-6])
+                self.assertEqual(inverse.bridge_radii[-6:], inverse.radii)
+                self.assertTrue(all(a < b for a, b in zip(inverse.radii, inverse.radii[1:])))
+                for radius, reflected in zip(direct.radii, reversed(inverse.radii)):
+                    self.assertAlmostEqual(radius * reflected / direct.radii[0] / direct.radii[-1], 1)
 
     def test_existing_series_preserve_arithmetic_mean_ratios(self):
         primes = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37)
@@ -869,6 +895,10 @@ class LayoutTests(unittest.TestCase):
                 grid = Grid(kind=kind, r_ratio_type=series, r_ratio_array=indices, max_r_percent=1)
                 terms = tuple(islice(_ratio_series(series), indices[-1] + 1))
                 self.assertEqual(grid.ratios, tuple(terms[i] for i in indices))
+                if series == "chromatic":
+                    inverse = Grid(kind=kind, r_mapping="inverse", r_ratio_array=indices, max_r_percent=1)
+                    for pitch, ratio in zip(indices, reversed(inverse.ratios)):
+                        self.assertAlmostEqual(ratio, terms[-1] / 6 ** ((pitch - indices[0]) / 12))
                 self.assertGreater(grid.radii[-1], .01 * (grid.cols - 1) * grid.pitch)
                 self.assertEqual(grid.radii, tuple(grid.radius * ratio for ratio in grid.ratios))
                 self.assertEqual(grid.bridge_radii, (grid.radius * terms[0],) + grid.radii)
@@ -885,7 +915,8 @@ class LayoutTests(unittest.TestCase):
         for name, kind, offsets in product(RATIO_TYPES, ("square", "triangle"),
                                             (indices, CONSECUTIVE, (0, 2, 4, 6, 9, 11))):
             series = tuple(islice(_ratio_series(name), 150))
-            grid_for = partial(Grid, kind=kind, r_ratio_type=name, r_ratio_array=offsets)
+            grid_for = partial(Grid, kind=kind, r_ratio_type=name, r_ratio_array=offsets,
+                               r_mapping="direct")
             small = grid_for(13, 13)
             self.assertEqual(small.ratios, grid_for(13, 80).ratios)
             for grid in (small, grid_for(80, 80)):
