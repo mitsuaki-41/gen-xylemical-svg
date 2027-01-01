@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.4.2 — 2027-1-1
+
+- Changed the defaults to `--chromatic-cycle-ratio 4`, `--center-line-mode radial-max` and `--bump-prob 100`. Density remains at 15%. Existing seeds can produce different contours.
+- Added `--center-line-mode radial-max` to fit every eligible origin and select the one with the most accepted snaps. A seeded uniform draw resolves ties.
+- Added `--center-line-mode radial` to choose one initial contour circle uniformly before applying `--cross-prob` to its outgoing lines. The origin stays fixed throughout fitting. Guides mark the shared center with an orange dot. Use `all` to preserve the earlier pair selection.
+- Restored grid crossings as the default contact positions for stage-two notches. The new `--axial-tangents` flag selects the direction entropy search and enables alignment circle D. A 90° turn at D takes priority over an oblique grid snap.
+- Added `--supplement-snap-type center-line` to place E 38% of the way from A to C in the original order A → C → B. Turns exceeding 180° use the reversed incoming tangent at the same distance. The default `tangent` mode uses 38% of AB. Both modes shrink A and E together when needed.
+- SVG metadata records the selected mode in `axialTangents` and the reference circle indices in `supplementTargets`. Existing seeds can produce different contours.
+- Bump tips can touch the preceding foundation circle without overlapping its interior.
+- Stage two now retries other contacts and edges on the same center line when a turn correction would break a protected horizontal tangent.
+- Added `--horizontal-pair` to align equal-radius circles along the top, bottom, or both horizontal supports of the initial contour. The flag alone selects a side by seed. The new `--pair-min-percent` option sets the minimum center distance, defaulting to 38% of the full grid width. Stage two keeps the selected tangents intact. Open slots can still reshape them in stage three.
+- Added `--grid-mode nest` for seeded subdivisions. Square blocks use 3×3, 2×2, or 1×1 layouts. Guides mark all snap sites with a plus sign on square grids and a Y on triangular grids. The default `regular` mode keeps the original grid.
+- Triangular nests alternate upward and downward equilateral triangles with six, three, or one candidate site.
+- The rectangular frame limits the first draw to one anchor per side, corner, and interior triangle.
+- Stage one now samples at most one anchor per nested block. All nonempty blocks have equal selection probability. SVG metadata records their count in `gridBlocks`.
+- Square nests now use the seed to place leftover rows and columns independently at block boundaries, including either edge.
+- Stage one samples at most one anchor from each arm and the intersection of the leftover bands, including two-row and two-column bands. A lone band counts as one sampling block.
+- Removed the center anchor from full 3×3 square nests. Remainder sites stay available.
+
 ## 0.4.1 — 2026-12-31
 
 - Renamed `--r-cycle-ratio` to `--chromatic-cycle-ratio` and changed the default from 6.5 to 6.

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-from math import degrees, isfinite, pi
+from math import degrees, isfinite, pi, sqrt
 from xml.etree import ElementTree as ET
 
 from .geometry import CW, Line, Segment, Vec, bounds
 from .layout import Layout
+
+SITE_ARM = .15
+SITE_STROKE = .045
 
 
 def number(x: float) -> str:
@@ -47,9 +50,26 @@ def _guides(svg: ET.Element, layout: Layout, marker: float) -> None:
     def circle(parent, c, r):
         return ET.SubElement(parent, "circle", cx=number(c.x), cy=number(c.y), r=number(r))
 
-    grid = group("grid", "#6b8ea3", 0.018, 0.55)
-    for edge in layout.grid.lines():
-        line(grid, edge)
+    nest = layout.grid.nest
+    if nest is None:
+        grid = group("grid", "#6b8ea3", 0.018, 0.55)
+        for edge in layout.grid.lines():
+            line(grid, edge)
+    else:
+        symbol = ET.SubElement(ET.SubElement(layer, "defs"), "g", id="snap-site")
+        arm = step * SITE_ARM
+        if layout.grid.kind == "square":
+            line(symbol, Line(Vec(-arm, 0), Vec(arm, 0)))
+            line(symbol, Line(Vec(0, -arm), Vec(0, arm)))
+        else:
+            for direction in (Vec(0, 1), Vec(-sqrt(3) / 2, -.5), Vec(sqrt(3) / 2, -.5)):
+                line(symbol, Line(Vec(0, 0), direction * arm))
+        grid = group("grid", "#6b8ea3", SITE_STROKE, .9)
+        grid.set("stroke-linecap", "round")
+        grid.set("xmlns:xlink", "http://www.w3.org/1999/xlink")
+        for site in nest.sites:
+            ET.SubElement(grid, "use", x=number(site.x), y=number(site.y),
+                          **{"xlink:href": "#snap-site"})
     centers = group("centers", "#428fa2", 0.023, 1)
     refs = layout.line_snaps
     hole = layout.cutout
@@ -57,6 +77,7 @@ def _guides(svg: ET.Element, layout: Layout, marker: float) -> None:
     slot = opening or hole
     all_pegs = layout.pegs + (list(hole.pegs) if hole else [])
     targets = {ref.target for ref in refs}
+    alignments = {ref.alignment: ref for ref in refs if ref.alignment is not None}
     if slot:
         node = line(centers, slot.axis)
         node.set("id", "slot-axis")
@@ -68,6 +89,9 @@ def _guides(svg: ET.Element, layout: Layout, marker: float) -> None:
         reference.set("id", "snap-line" if not k else f"snap-line-{k}")
         reference.set("stroke", "#ed8b00")
         reference.set("stroke-width", number(step * .065))
+    if layout.grid.center_line_mode != "all" and refs:
+        origin = circle(layer, all_pegs[refs[0].start].center, marker * 1.5)
+        origin.attrib.update(id="radial-origin", fill="#ed8b00")
     if layout.extension:
         first = layout.extension.first
         bump = group("bump-guides", "#22b880", .065, 1)
@@ -109,6 +133,14 @@ def _guides(svg: ET.Element, layout: Layout, marker: float) -> None:
             node.set("stroke", "#ed8b00")
             if layout.extension and i == layout.extension.snap:
                 node.set("id", "bump-snap")
+        elif i in alignments:
+            node.set("id", f"alignment-{i}")
+            node.set("stroke", "#2764d6")
+            anchor = alignments[i].alignment_anchor
+            if anchor is not None:
+                dot = circle(layer, anchor, marker * 1.5)
+                dot.set("id", f"alignment-anchor-{i}")
+                dot.set("fill", "#2764d6")
         elif i in layout.supplements:
             node.set("stroke", "#dd458e")
         elif opening and i in (opening.inner_bend, opening.outer_bend):
@@ -164,7 +196,8 @@ def render_svg(layout: Layout, seed: int, margin: float = 18,
         c, r = peg.center, peg.radius
         boxes.append((c.x - r, c.y - r, c.x + r, c.y + r))
     boxes.extend(map(bounds, layout.path))
-    pad = margin + max(stroke_width / 2 if stroke else 0, marker)
+    site_pad = grid.step * (SITE_ARM + SITE_STROKE / 2) if guides and grid.nest is not None else 0
+    pad = margin + max(stroke_width / 2 if stroke else 0, marker, site_pad)
     x = min(b[0] for b in boxes) - pad
     y = min(b[1] for b in boxes) - pad
     width = max(b[2] for b in boxes) + pad - x
@@ -179,15 +212,29 @@ def render_svg(layout: Layout, seed: int, margin: float = 18,
                              maxRPercent=number(grid.max_r_percent), radiusUnit=number(grid.radius),
                              radiusRatios=" ".join(map(number, grid.ratios)),
                              slotSnapType=grid.slot_snap_type,
+                             axialTangents="true" if grid.axial_tangents else "false",
                              rotationDirection="cw" if layout.outer_turn == CW else "ccw")
     if grid.r_ratio_type == "chromatic":
         metadata.set("cycleRatio", number(grid.r_cycle_ratio))
     metadata.set("radiusMapping", grid.r_mapping)
+    if grid.center_line_mode != "all":
+        metadata.set("centerLineMode", grid.center_line_mode)
+        if layout.line_snap:
+            metadata.set("radialOrigin", str(layout.line_snap.start))
+    if grid.nest is not None:
+        metadata.attrib.update(gridMode=grid.mode, gridSites=str(len(grid.nest.sites)),
+                               gridBlocks=str(len(grid.nest.blocks)))
+    if grid.horizontal_pair:
+        metadata.set("horizontalPair", grid.horizontal_pair)
+        metadata.set("pairMinPercent", number(grid.pair_min_percent))
     if layout.candidate_count:
         metadata.set("candidates", str(layout.candidate_count))
         metadata.set("foundation", str(len(layout.grid_snaps)))
+    if grid.supplement_snap_type != "tangent":
+        metadata.set("supplementSnapType", grid.supplement_snap_type)
     if layout.supplements:
         metadata.set("supplements", " ".join(map(str, layout.supplements)))
+        metadata.set("supplementTargets", " ".join(map(str, layout.supplement_targets)))
     if layout.extension:
         metadata.attrib.update(extension=layout.extension.kind,
                                extensionStart=str(layout.extension.first),
@@ -196,8 +243,14 @@ def render_svg(layout: Layout, seed: int, margin: float = 18,
         if k == 0:
             metadata.attrib.update(snapStart=str(ref.start), snapEnd=str(ref.end),
                                    snapTarget=str(ref.target))
-        ET.SubElement(metadata, "snap", start=str(ref.start), end=str(ref.end),
-                      target=str(ref.target), x=number(ref.point.x), y=number(ref.point.y))
+        snap = ET.SubElement(metadata, "snap", start=str(ref.start), end=str(ref.end),
+                             target=str(ref.target), x=number(ref.point.x), y=number(ref.point.y),
+                             axial="true" if ref.axial else "false")
+        if ref.alignment is not None:
+            snap.set("alignment", str(ref.alignment))
+            if ref.alignment_anchor is not None:
+                snap.attrib.update(anchorX=number(ref.alignment_anchor.x),
+                                   anchorY=number(ref.alignment_anchor.y))
     if background:
         ET.SubElement(svg, "rect", id="background", x=number(x), y=number(y),
                       width=number(width), height=number(height), fill="#fff")

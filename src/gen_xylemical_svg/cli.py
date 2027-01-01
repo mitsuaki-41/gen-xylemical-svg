@@ -11,8 +11,11 @@ from itertools import count
 from pathlib import Path
 from typing import Iterator
 
-from .layout import (DEFAULT_BUMP_PERCENT, DEFAULT_SLOT_PERCENT, GRID_TYPES, RADIUS_MAPPINGS, RATIO_TYPES,
-                     SLOT_SNAP_TYPES, SLOT_TYPES, SNAP_TYPES, Grid, generate)
+from .layout import (CENTER_LINE_MODES, DEFAULT_BUMP_PERCENT, DEFAULT_SLOT_PERCENT,
+                     GRID_MODES, GRID_TYPES, HORIZONTAL_PAIRS,
+                     RADIUS_MAPPINGS, RATIO_TYPES,
+                     SLOT_SNAP_TYPES, SLOT_TYPES, SNAP_TYPES, SUPPLEMENT_SNAP_TYPES,
+                     Grid, generate)
 from .render_svg import render_svg
 
 
@@ -53,6 +56,9 @@ def parser() -> argparse.ArgumentParser:
                      default=f"{Grid.cols}x{Grid.rows}", help="Grid size")
     cli.add_argument("--grid-type", choices=GRID_TYPES, default=Grid.kind,
                      help="Lattice geometry")
+    cli.add_argument("--grid-mode", choices=GRID_MODES, default=Grid.mode,
+                     help="Use regular spacing or nested squares or equilateral triangles. "
+                          "Each nested sampling region allows at most one initial anchor")
     cli.add_argument("--r-type", choices=("area-equivalence", "grid-perfect"),
                      default=Grid.r_type, help="Base radius formula")
     cli.add_argument("--r-ratio-type", "--ratio-type", choices=RATIO_TYPES, default=Grid.r_ratio_type,
@@ -69,6 +75,23 @@ def parser() -> argparse.ArgumentParser:
     cli.add_argument("--snap-type", choices=SNAP_TYPES, default=Grid.snap_type,
                      help="First-stage grid anchor. edge mixes both axes, horizontal-edge uses left/right, "
                           "vertical-edge uses top/bottom")
+    cli.add_argument("--center-line-mode", choices=CENTER_LINE_MODES, default=Grid.center_line_mode,
+                     help="Use all pairs, choose one random origin before sampling (radial), "
+                          "or fit every eligible origin and pick randomly among those with "
+                          "the most accepted snaps (radial-max)")
+    cli.add_argument("--supplement-snap-type", choices=SUPPLEMENT_SNAP_TYPES,
+                     default=Grid.supplement_snap_type,
+                     help="Place E along the reversed incoming tangent at 38%% of AB, "
+                          "or 38%% along AC unless the turn would exceed 180 degrees")
+    cli.add_argument("--axial-tangents", action="store_true",
+                     help="Prefer horizontal or vertical notch tangents and allow an extra "
+                          "alignment circle. By default notches snap to grid lines")
+    cli.add_argument("--horizontal-pair", nargs="?", const="either", choices=HORIZONTAL_PAIRS,
+                     help="Align equal circles at the top or bottom. "
+                          "The flag alone selects a side by seed. Stage two skips the selected tangents")
+    cli.add_argument("--pair-min-percent", type=_percentage, default=Grid.pair_min_percent,
+                     metavar="PERCENT", help="Minimum center distance for --horizontal-pair "
+                                             "as a percentage of the full grid width, 0 to 100")
     cli.add_argument("--slot-type", choices=SLOT_TYPES, default=Grid.slot_type,
                      help="Enclosed cutout, open channel tangent to the next peg, or seeded choice")
     cli.add_argument("--slot-snap-type", choices=SLOT_SNAP_TYPES, default=Grid.slot_snap_type,
@@ -80,10 +103,10 @@ def parser() -> argparse.ArgumentParser:
                      help="Target largest radius as a percentage of the shorter grid span, before scaling")
     cli.add_argument("--r-scale", type=float, default=1.0,
                      help="Scale all radii after selecting the six levels")
-    cli.add_argument("--density", type=float, default=15, help="Percentage of grid points sampled for initial circles")
+    cli.add_argument("--density", type=float, default=15, help="Percentage of snap sites sampled for initial circles")
     cli.add_argument("--margin", type=float, default=18, help="Padding on every side")
     cli.add_argument("--cross-prob", type=_percentage, default=62, metavar="PERCENT",
-                     help="Stage-two snap chance per first-stage pair, 0 to 100")
+                     help="Stage-two snap chance per eligible center line, 0 to 100")
     cli.add_argument("--slot-prob", type=_percentage, default=DEFAULT_SLOT_PERCENT, metavar="PERCENT",
                      help="Chance of trying a slot when eligible, 0 to 100")
     cli.add_argument("--bump-prob", type=_percentage, default=DEFAULT_BUMP_PERCENT, metavar="PERCENT",
@@ -158,12 +181,14 @@ def main(argv: list[str] | None = None) -> int:
     if not 0 < opts.density <= 100 or opts.count < 1:
         cli.error("Expected 0 < density <= 100 and count >= 1")
     try:
-        grid = Grid(*opts.grid_size, opts.grid_step, opts.grid_type, opts.r_scale,
+        grid = Grid(*opts.grid_size, opts.grid_step, opts.grid_type, opts.r_scale, mode=opts.grid_mode,
                     r_type=opts.r_type, r_ratio_type=opts.r_ratio_type, snap_type=opts.snap_type,
                     slot_snap_type=opts.slot_snap_type, slot_type=opts.slot_type,
                     max_r_percent=opts.max_r_percent, r_ratio_array=opts.r_ratio_array,
                     r_cycle_ratio=getattr(opts, "chromatic_cycle_ratio", Grid.r_cycle_ratio),
-                    r_mapping=opts.r_mapping)
+                    r_mapping=opts.r_mapping, horizontal_pair=opts.horizontal_pair,
+                    pair_min_percent=opts.pair_min_percent, axial_tangents=opts.axial_tangents,
+                    center_line_mode=opts.center_line_mode, supplement_snap_type=opts.supplement_snap_type)
         seeds, advance = seed_sequence(getattr(opts, "seed", None))
         # A literal single filename never varies with the seed. Suffix it on collision.
         if opts.count == 1 and opts.out.suffix.lower() == ".svg" and not opts.out.is_dir():

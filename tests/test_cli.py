@@ -27,12 +27,16 @@ class CommandTests(unittest.TestCase):
     def test_placement_defaults(self):
         opts = parser().parse_args([])
         self.assertEqual(opts.grid_size, (13, 13))
+        self.assertEqual(opts.grid_mode, "regular")
         self.assertEqual(opts.r_type, "grid-perfect")
         self.assertEqual(opts.r_scale, 1.0)
         self.assertEqual(opts.rotation_direction, "ccw")
         self.assertEqual(opts.density, 15)
         self.assertFalse(opts.no_background)
         self.assertEqual(opts.cross_prob, 62)
+        self.assertEqual(opts.center_line_mode, "radial-max")
+        self.assertEqual(opts.supplement_snap_type, "tangent")
+        self.assertFalse(opts.axial_tangents)
         self.assertEqual(opts.max_r_percent, 24)
         self.assertEqual(opts.r_ratio_array, (0, 1, 3, 5, 7, 10))
         self.assertEqual(opts.r_ratio_type, "chromatic")
@@ -40,10 +44,132 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(opts.r_mapping, "direct")
         self.assertFalse(hasattr(opts, "r_power"))
         self.assertEqual(opts.slot_prob, 38)
-        self.assertEqual(opts.bump_prob, 62)
+        self.assertEqual(opts.bump_prob, 100)
         self.assertEqual(opts.snap_type, "center")
         self.assertEqual(opts.slot_snap_type, "diameter")
         self.assertEqual(opts.slot_type, "closed")
+
+    def test_radial_center_lines_and_guides(self):
+        with tempfile.TemporaryDirectory() as temp:
+            def sample(name, *options):
+                dest = Path(temp) / name
+                self.run_cli("gen-xylemical-svg", "--seed", "9", "--guides", *options, "-o", dest)
+                return dest.read_bytes()
+
+            default = sample("default.svg")
+            self.assertEqual(default, sample("explicit.svg", "--center-line-mode", "radial-max",
+                                             "--chromatic-cycle-ratio", "4", "--bump-prob", "100",
+                                             "--density", "15"))
+            self.assertNotIn(b"radial-origin", sample("all.svg", "--center-line-mode", "all"))
+            for mode in ("radial", "radial-max"):
+                radial = ET.fromstring(sample(f"{mode}.svg", "--center-line-mode", mode))
+                meta = radial.find("{*}metadata")
+                self.assertEqual(meta.get("centerLineMode"), mode)
+                snaps = meta.findall("{*}snap")
+                self.assertGreaterEqual(len(snaps), 2)
+                self.assertEqual({s.get("start") for s in snaps}, {meta.get("radialOrigin")})
+                dot = radial.find(".//*[@id='radial-origin']")
+                lines = [line for line in radial.find(".//*[@id='centers']")
+                         if line.get("id").startswith("snap-line")]
+                self.assertEqual(len(lines), len(snaps))
+                self.assertEqual({(line.get("x1"), line.get("y1")) for line in lines},
+                                 {(dot.get("cx"), dot.get("cy"))})
+                off = ET.fromstring(sample(f"{mode}-off.svg", "--center-line-mode", mode,
+                                           "--cross-prob", "0"))
+                self.assertIsNone(off.find(".//*[@id='radial-origin']"))
+                self.assertNotIn("radialOrigin", off.find("{*}metadata").attrib)
+                self.assertIsNone(off.find(".//{*}snap"))
+
+    def test_supplement_snap_type(self):
+        with tempfile.TemporaryDirectory() as temp:
+            def sample(name, *options):
+                dest = Path(temp) / name
+                self.run_cli("gen-xylemical-svg", "--seed", "3", "--guides", *options, "-o", dest)
+                return dest.read_bytes()
+
+            default = sample("default.svg")
+            self.assertEqual(default, sample("tangent.svg", "--supplement-snap-type", "tangent"))
+            other = ET.fromstring(sample("ac.svg", "--supplement-snap-type", "center-line"))
+            meta = other.find("{*}metadata")
+            self.assertEqual(meta.get("supplementSnapType"), "center-line")
+            indices = list(map(int, meta.get("supplements").split()))
+            targets = list(map(int, meta.get("supplementTargets").split()))
+            self.assertEqual(targets, [i + 1 for i in indices])
+            self.assertNotEqual(other.find(".//{*}path").get("d"),
+                                ET.fromstring(default).find(".//{*}path").get("d"))
+
+    def test_axial_tangents_are_opt_in(self):
+        with tempfile.TemporaryDirectory() as temp:
+            def sample(name, *options):
+                dest = Path(temp) / name
+                self.run_cli("gen-xylemical-svg", "--grid-mode", "nest", "--r-ratio-type", "golden",
+                             "--seed", "1462", "--guides", *options, "-o", dest)
+                return dest.read_bytes()
+
+            regular = ET.fromstring(sample("grid.svg"))
+            self.assertEqual(regular.find("{*}metadata").get("axialTangents"), "false")
+            self.assertIsNone(regular.find(".//{*}snap[@alignment]"))
+            with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                parser().parse_args(["-A"])
+            glyph = ET.fromstring(sample("axial.svg", "--axial-tangents"))
+            self.assertEqual(glyph.find("{*}metadata").get("axialTangents"), "true")
+            self.assertIsNotNone(glyph.find(".//{*}snap[@alignment]"))
+
+    def test_horizontal_pair_option(self):
+        self.assertIsNone(parser().parse_args([]).horizontal_pair)
+        self.assertEqual(parser().parse_args([]).pair_min_percent, 38)
+        self.assertEqual(parser().parse_args(["--horizontal-pair"]).horizontal_pair, "either")
+        with tempfile.TemporaryDirectory() as temp:
+            for selection in ("top", "bottom", "both", "either"):
+                out = Path(temp) / (selection + ".svg")
+                self.run_cli("gen-xylemical-svg", "--horizontal-pair", selection, "--seed", "1",
+                             "--cross-prob", "0", "-o", out)
+                metadata = ET.parse(out).find("{*}metadata")
+                self.assertEqual(metadata.get("horizontalPair"), selection)
+                self.assertEqual(metadata.get("pairMinPercent"), "38")
+            out = Path(temp) / "custom.svg"
+            self.run_cli("gen-xylemical-svg", "--horizontal-pair", "--pair-min-percent", "62.5",
+                         "--seed", "0", "-o", out)
+            self.assertEqual(ET.parse(out).find("{*}metadata").get("pairMinPercent"), "62.5")
+
+    def test_nest_guide_symbols_and_batch_seeds(self):
+        with tempfile.TemporaryDirectory() as temp:
+            for kind, arms in (("square", 2), ("triangle", 3)):
+                args = ["--grid-mode", "nest", "--grid-type", kind]
+                out = Path(temp) / kind
+                self.run_cli("gen-xylemical-svg", *args, "--seed", "0", "--count", "2", "--guides", "-o", out)
+                markers = []
+                for seed in (0, 1):
+                    svg = ET.parse(out / f"xylemical-{seed}.svg")
+                    meta = svg.find("{*}metadata")
+                    self.assertEqual(meta.get("gridMode"), "nest")
+                    self.assertEqual(len(svg.findall(".//*[@id='snap-site']/{*}line")), arms)
+                    grid = svg.find(".//*[@id='grid']")
+                    self.assertEqual(grid.findall("{*}line"), [])
+                    sites = {(p.get("x"), p.get("y")) for p in grid.findall("{*}use")}
+                    self.assertEqual(len(sites), int(meta.get("gridSites")))
+                    self.assertLessEqual(int(meta.get("candidates")), int(meta.get("gridBlocks")))
+                    self.assertGreater(len(sites), int(meta.get("candidates")))
+                    markers.append(sites)
+                self.assertNotEqual(*markers)
+                self.run_cli("-m", "gen_xylemical_svg", *args, "--seed", "1", "-o", out / "plain.svg")
+                plain = ET.parse(out / "plain.svg")
+                self.assertIsNone(plain.find(".//*[@id='guides']"))
+                self.assertEqual(plain.find(".//{*}path").get("d"), svg.find(".//{*}path").get("d"))
+
+    def test_nest_full_density_samples_each_block_once(self):
+        with tempfile.TemporaryDirectory() as temp:
+            for kind, size, seed, count in (("square", "12x12", "0", 16), ("triangle", "12x12", "0", 12),
+                                            ("triangle", "14x14", "0", 14),
+                                            ("square", "13x13", "1", 21), ("square", "14x14", "1", 21),
+                                            ("square", "14x14", "5", 19), ("square", "12x14", "1", 17)):
+                out = Path(temp) / f"{kind}-{size}-{seed}.svg"
+                self.run_cli("gen-xylemical-svg", "--grid-mode", "nest", "--grid-type", kind,
+                             "--grid-size", size, "--density", "100", "--seed", seed, "-o", out)
+                meta = ET.parse(out).find("{*}metadata")
+                self.assertEqual(int(meta.get("gridBlocks")), count)
+                self.assertEqual(int(meta.get("candidates")), count)
+                self.assertGreater(int(meta.get("gridSites")), count)
 
     def test_guides_omit_unused_candidates(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -92,20 +218,20 @@ class CommandTests(unittest.TestCase):
             default = sample("default.svg")
             self.assertEqual(default, sample("explicit.svg", "--r-max-percent", "24"))
             self.assertEqual(default, sample("chromatic.svg", "--r-ratio-type", "chromatic"))
-            self.assertEqual(default, sample("cycle.svg", "--chromatic-cycle-ratio", "6",
+            self.assertEqual(default, sample("cycle.svg", "--chromatic-cycle-ratio", "4",
                                              "--r-mapping", "direct"))
             self.assertEqual(default, sample("alias.svg", "--max-r-percent", "24"))
             custom = sample("custom.svg", "--r-max-percent", "38.5")
-            for data, percent, shift in ((default, "24", 4), (custom, "38.5", 7)):
+            for data, percent, shift in ((default, "24", 8), (custom, "38.5", 12)):
                 meta = ET.fromstring(data).find("{*}metadata")
                 self.assertEqual(meta.get("maxRPercent"), percent)
-                self.assertEqual(meta.get("cycleRatio"), "6")
+                self.assertEqual(meta.get("cycleRatio"), "4")
                 self.assertEqual(meta.get("radiusMapping"), "direct")
                 ratios = tuple(map(float, meta.get("radiusRatios").split()))
                 self.assertEqual(meta.get("ratioArray"), "0 1 3 5 7 10")
                 self.assertNotIn("radiusIndices", meta.attrib)
                 for pitch, ratio in zip((0, 1, 3, 5, 7, 10), ratios):
-                    self.assertAlmostEqual(ratio, 6 ** ((shift + pitch) / 12))
+                    self.assertAlmostEqual(ratio, 4 ** ((shift + pitch) / 12))
                 self.assertAlmostEqual(float(meta.get("radiusUnit")), 9 / 2 ** .5)
 
     def test_ratio_array_cli_and_metadata(self):
@@ -129,7 +255,7 @@ class CommandTests(unittest.TestCase):
 
     def test_cycle_ratio_for_chromatic_slots(self):
         with tempfile.TemporaryDirectory() as temp:
-            for mode, seed in (("closed", "0"), ("open", "3")):
+            for mode, seed in (("closed", "0"), ("open", "5")):
                 dest = Path(temp) / f"{mode}.svg"
                 self.run_cli("-m", "gen_xylemical_svg", "--chromatic-cycle-ratio", "4", "--seed", seed,
                              "--slot-type", mode, "--slot-prob", "100", "--guides", "-o", dest)
@@ -199,11 +325,12 @@ class CommandTests(unittest.TestCase):
             def sample(name, *options):
                 dest = Path(temp) / f"{name}.svg"
                 self.assertEqual(main(["--r-ratio-type", "golden", "--seed", "3", "--density", "24", "--snap-type", "vertical-edge",
-                                       "--r-max-percent", "25", "-o", str(dest), *options]), 0)
+                                       "--r-max-percent", "25", "--center-line-mode", "all",
+                                       "-o", str(dest), *options]), 0)
                 return dest.read_bytes()
 
             self.assertEqual(sample("default"), sample("explicit", "--slot-prob", "38",
-                                                       "--bump-prob", "62"))
+                                                       "--bump-prob", "100"))
             opts = parser().parse_args(["--slot-prob", "37.5", "--bump-prob", "60.5"])
             self.assertEqual((opts.slot_prob, opts.bump_prob), (37.5, 60.5))
             # Seed 3 has room for both features in all four combinations.
@@ -219,7 +346,7 @@ class CommandTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             out = Path(temp) / "clockwise.svg"
             self.run_cli("gen-xylemical-svg", "--rotation-direction", "cw", "--r-ratio-type", "golden", "--seed", "1", "--density", "24",
-                         "--guides", "-o", out)
+                         "--center-line-mode", "all", "--guides", "-o", out)
             svg = ET.parse(out)
             meta = svg.find("{*}metadata")
             self.assertEqual(meta.get("rotationDirection"), "cw")
@@ -231,7 +358,7 @@ class CommandTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             def run(name, *options):
                 dest = Path(temp) / f"{name}.svg"
-                self.run_cli("gen-xylemical-svg", "--r-ratio-type", "golden", "--seed", "8", "--grid-size", "20x10", "--r-ratio-array", "0 2 4 6 8 10",
+                self.run_cli("gen-xylemical-svg", "--r-ratio-type", "golden", "--seed", "1", "--grid-size", "20x10", "--r-ratio-array", "0 2 4 6 8 10",
                              "--r-max-percent", "25", "--cross-prob", "36", "--slot-prob", "100", "--bump-prob", "0",
                              "--snap-type", "vertical-edge", "--density", "24",
                              "--guides", "-o", dest, *options)
@@ -256,8 +383,8 @@ class CommandTests(unittest.TestCase):
 
     def test_diameter_outline_and_guides(self):
         with tempfile.TemporaryDirectory() as temp:
-            args = ["--r-ratio-type", "golden", "--seed", "1", "--density", "24", "--slot-prob", "100", "--bump-prob", "100", "--slot-type", "open",
-                    "--r-ratio-array", "0 2 4 6 8 10", "--slot-snap-type", "diameter", "--guides", "--stroke", "--unfill"]
+            args = ["--r-ratio-type", "golden", "--seed", "3", "--density", "24", "--slot-prob", "100", "--bump-prob", "100", "--slot-type", "open",
+                    "--center-line-mode", "all", "--r-ratio-array", "0 2 4 6 8 10", "--slot-snap-type", "diameter", "--guides", "--stroke", "--unfill"]
             out = Path(temp) / "diameter.svg"
             self.run_cli("gen-xylemical-svg", *args, "-o", out)
             other = Path(temp) / "repeat.svg"
@@ -379,7 +506,7 @@ class CommandTests(unittest.TestCase):
                 dest = Path(temp) / f"glyph-{value}.svg"
                 args = ["--r-max-percent", "25", "--grid-size", "17x17", "--guides", "--grid-type", "triangle",
                         "--ratio-type", "prime", "--rotation-direction", "cw", "--r-ratio-array", "0 1 2 3 4 5",
-                        "--snap-type", "center", "--density", "24", "--seed", "31", "-o", str(dest)]
+                        "--center-line-mode", "all", "--snap-type", "center", "--density", "24", "--seed", "14", "-o", str(dest)]
                 if value is not None:
                     args.extend(["--cross-prob", value])
                 self.assertEqual(main(args), 0)
@@ -387,7 +514,9 @@ class CommandTests(unittest.TestCase):
 
             svg = sample("24")
             meta = ET.fromstring(svg).find("{*}metadata")
-            self.assertEqual(meta.get("supplements"), "4")
+            self.assertEqual(meta.get("supplements"), "8")
+            self.assertEqual(meta.get("supplementTargets"), "10")
+            self.assertNotIn("supplementLimits", meta.attrib)
             self.assertEqual(len(meta.findall("{*}snap")), 2)
             self.assertEqual(sample(None), sample("62"))
             fractional = sample("0.24")
@@ -465,7 +594,7 @@ class CommandTests(unittest.TestCase):
 
     def test_reject_percent_suffixes(self):
         with tempfile.TemporaryDirectory() as out, redirect_stderr(StringIO()):
-            for flag in ("--r-max-percent", "--cross-prob", "--slot-prob", "--bump-prob", "--density",
+            for flag in ("--pair-min-percent", "--r-max-percent", "--cross-prob", "--slot-prob", "--bump-prob", "--density",
                          "--grid-step", "--r-scale", "--margin", "--stroke-width",
                          "--count", "--seed"):
                 with self.subTest(flag=flag), self.assertRaises(SystemExit) as error:
@@ -475,6 +604,7 @@ class CommandTests(unittest.TestCase):
 
     def test_reject_bad_parameters(self):
         for flag, value in [("--grid", "15x22"), ("--grid-size", "5"), ("--grid-size", "1x10"),
+                            ("--grid-mode", "invalid"), ("--pair-min-percent", "-1"), ("--pair-min-percent", "101"),
                             ("--array-ratio-array", "0 2 3 4 5 7"),
                             ("--euler-bias", "1"), ("--r-divisor", "chromatic"),
                             ("--chromatic-mapping", "direct"), ("--chromatic-mapping", "frequency"),

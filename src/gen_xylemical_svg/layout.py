@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from itertools import combinations, count, product, takewhile
 from math import acos, atan2, floor, frexp, isfinite, isqrt, ldexp, log, pi, sqrt, tan, tau, ulp
@@ -11,14 +11,18 @@ from random import Random
 from typing import Iterator
 
 from .geometry import (CCW, CW, EPS, Arc, Circle, InvalidPath, Line, Segment, Vec,
-                       angle, build_ring, common_tangent, contains_point, intersects, separated,
+                       angle, axial_contacts, build_ring, common_tangent, contains_point,
+                       direction_entropy, intersects, separated,
                        strictly_encloses)
+from .nested_grid import NestedGrid, build_nest
 
 DEFAULT_MAX_R_PERCENT = 24
 DEFAULT_RATIO_ARRAY = (0, 1, 3, 5, 7, 10)
 GRID_TYPES = ("square", "triangle")
+GRID_MODES = ("regular", "nest")
+CENTER_LINE_MODES = ("all", "radial", "radial-max")
 CYCLE_STEPS = 12
-DEFAULT_CYCLE_RATIO = 6.0
+DEFAULT_CYCLE_RATIO = 4.0
 RADIUS_MAPPINGS = ("direct", "inverse")
 DEFAULT_MAPPING = "direct"
 _BASES = {"golden": 1.272, "supergolden": 1.2106}
@@ -117,12 +121,14 @@ def ratio_set(kind: str, span: float, max_r_percent: float = DEFAULT_MAX_R_PERCE
 
 
 CARDINALS = (Vec(0, -1), Vec(0, 1), Vec(-1, 0), Vec(1, 0))
+HORIZONTAL_PAIRS = ("either", "top", "bottom", "both")
 SNAP_TYPES = ("center", "edge", "horizontal-edge", "vertical-edge")
+SUPPLEMENT_SNAP_TYPES = ("tangent", "center-line")
 SLOT_SNAP_TYPES = ("tip", "corner", "diameter")
 SLOT_TYPES = ("closed", "open", "random")
 OPEN_SLOT_PEG_COUNT = 3
 DEFAULT_SLOT_PERCENT = 38
-DEFAULT_BUMP_PERCENT = 62
+DEFAULT_BUMP_PERCENT = 100
 
 
 @dataclass(frozen=True)
@@ -141,6 +147,13 @@ class Grid:
     r_ratio_array: tuple[int, ...] = DEFAULT_RATIO_ARRAY
     r_cycle_ratio: float = DEFAULT_CYCLE_RATIO
     r_mapping: str = DEFAULT_MAPPING
+    mode: str = "regular"
+    nest_seed: int = 0
+    horizontal_pair: str | None = None
+    pair_min_percent: float = 38
+    axial_tangents: bool = False
+    center_line_mode: str = "radial-max"
+    supplement_snap_type: str = "tangent"
 
     def __post_init__(self):
         _check_indices(self.r_ratio_array)
@@ -149,8 +162,18 @@ class Grid:
             raise ValueError("Unknown radius mapping")
         if self.kind not in GRID_TYPES or min(self.cols, self.rows) < 2:
             raise ValueError("Expected a square or triangular grid of at least 2x2")
+        if self.mode not in GRID_MODES:
+            raise ValueError("Unknown grid mode")
+        if self.center_line_mode not in CENTER_LINE_MODES:
+            raise ValueError("Unknown center line mode")
+        if self.supplement_snap_type not in SUPPLEMENT_SNAP_TYPES:
+            raise ValueError("Unknown supplement snap type")
         if self.r_type not in ("area-equivalence", "grid-perfect") or self.r_ratio_type not in RATIO_TYPES:
             raise ValueError("Unknown radius type or ratio series")
+        if self.horizontal_pair is not None and self.horizontal_pair not in HORIZONTAL_PAIRS:
+            raise ValueError("Unknown horizontal pair mode")
+        if not 0 <= self.pair_min_percent <= 100:
+            raise ValueError("--pair-min-percent must be between 0 and 100")
         if self.snap_type not in SNAP_TYPES:
             raise ValueError("Unknown grid snap type")
         if self.slot_snap_type not in SLOT_SNAP_TYPES:
@@ -165,6 +188,11 @@ class Grid:
     @property
     def pitch(self) -> float:
         return self.step * (sqrt(3) / 2 if self.kind == "triangle" else 1)
+
+    @cached_property
+    def min_pair_distance(self) -> float:
+        """Use the full frame width, independent of nested sites and SVG margins."""
+        return (self.cols - 1) * self.pitch * (self.pair_min_percent / 100)
 
     @property
     def _radius_factor(self) -> float:
@@ -199,6 +227,11 @@ class Grid:
         smaller = takewhile(lambda k: k < self.ratios[0], series)
         return tuple(self.radius * k for k in smaller) + self.radii
 
+    @property
+    def snap_offsets(self) -> tuple[Vec, ...]:
+        return {"center": (Vec(0, 0),), "horizontal-edge": CARDINALS[2:],
+                "vertical-edge": CARDINALS[:2]}.get(self.snap_type, CARDINALS)
+
     def place(self, anchor: Vec, radius: float, extremum: Vec) -> Circle:
         if self.snap_type == "center":
             return Circle(anchor, radius)
@@ -216,7 +249,17 @@ class Grid:
         shift = (i % 2) / 2 if self.kind == "triangle" else 0
         return Vec(i * self.pitch, (j + shift) * self.step)
 
+    @cached_property
+    def nest(self) -> NestedGrid | None:
+        if self.mode == "nest":
+            return build_nest(self.cols, self.rows, self.pitch, self.step,
+                              self.kind == "triangle", self.nest_seed)
+        return None
+
     def lines(self) -> Iterator[Line]:
+        if self.nest is not None:
+            yield from self.nest.lines
+            return
         for i in range(self.cols):
             yield Line(self.point(i, 0), self.point(i, self.rows - 1))
         if self.kind == "square":
@@ -281,6 +324,9 @@ class LineSnap:
     end: int
     target: int
     point: Vec
+    axial: bool = False
+    alignment: int | None = None  # Equal-radius neighbor D of the concave arc.
+    alignment_anchor: Vec | None = None
 
 
 @dataclass(frozen=True)
@@ -345,6 +391,9 @@ class Layout:
     grid_snaps: tuple[tuple[Circle, Vec], ...] = ()
     open_slot: OpenSlot | None = None
     candidate_count: int = 0
+    # Directed stage-one supports stay identifiable when insertions shift peg indices.
+    paired_tangents: tuple[Line, ...] = ()
+    supplement_targets: tuple[int, ...] = ()  # Distance reference for each E, either B or C.
 
     @property
     def resized_pegs(self) -> list[tuple[int, Circle, Vec]]:
@@ -356,6 +405,7 @@ class Layout:
     def foundation(self) -> list[int]:
         """Indices of the original grid pegs, in cyclic order."""
         excluded = {ref.target for ref in self.line_snaps}
+        excluded.update(ref.alignment for ref in self.line_snaps if ref.alignment is not None)
         excluded.update(self.supplements)
         if self.extension:
             excluded.update(range(self.extension.first, self.extension.snap))
@@ -404,7 +454,12 @@ class Layout:
 
 
 def _sample_sites(grid: Grid, count: int, rng: Random) -> list[Vec]:
-    """Sample distinct grid intersections without materializing the whole grid."""
+    """Sample without replacement, giving each nonempty nest one draw at most."""
+    if grid.nest is not None:
+        blocks = grid.nest.blocks
+        if len(blocks) < 2:
+            raise ValueError("--grid-mode nest requires at least two nonempty blocks. Increase --grid-size")
+        return [rng.choice(block) for block in rng.sample(blocks, min(count, len(blocks)))]
     indices = rng.sample(range(grid.cols * grid.rows), count)
     return [grid.point(index % grid.cols, index // grid.cols) for index in indices]
 
@@ -443,20 +498,173 @@ def _exposed_indices(circles: list[Circle], outer: int) -> list[int]:
         phase = best
 
 
-def _foundation(grid: Grid, budget: int, rng: Random, outer: int) -> Layout:
-    """Keep the sampled sites fixed while fitting a convex first contour."""
-    sites = _sample_sites(grid, budget, rng)
+def _pair_rows(grid: Grid, anchor: Vec) -> Iterator[list[Vec]]:
+    """Try the support circle's row first, then nearby rows if it has no partner."""
+    if grid.nest is None:
+        stride = 2 if grid.kind == "triangle" else 1
+        if grid.cols <= stride:
+            return
+        row = round(anchor.y / grid.step * stride)
+        # Odd and even columns occupy separate rows on triangular grids.
+        for distance in range(grid.rows * stride):
+            for level in ((row,) if distance == 0 else (row - distance, row + distance)):
+                j, shift = divmod(level, stride)
+                if 0 <= j < grid.rows:
+                    yield [grid.point(i, j) for i in range(shift, grid.cols, stride)]
+        return
+
+    rows: dict[float, list[Vec]] = {}
+    for point in grid.nest.sites:
+        # Mirrored triangles can differ by a few ulps on a shared row.
+        rows.setdefault(round(point.y / grid.step, 10), []).append(point)
+    for y in sorted(rows, key=lambda y: abs(y - anchor.y / grid.step)):
+        yield rows[y]
+
+
+def _pair_spacing_ok(grid: Grid, a: Vec, b: Vec, extra: float = 0) -> bool:
+    """Allow only coordinate roundoff at the requested center spacing."""
+    minimum = grid.min_pair_distance
+    tolerance = 8 * ulp(max(abs(a.x), abs(b.x), minimum))
+    return abs(a.x - b.x) + extra >= minimum - tolerance
+
+
+def _align_pairs(grid: Grid, sites: list[Vec], circles: list[Circle], extrema: list[Vec],
+                 sides: tuple[int, ...], rng: Random) -> bool:
+    """Correct a trial in place. A side of -1 means top in SVG coordinates."""
+    blocks = {p: i for i, block in enumerate(grid.nest.blocks) for p in block} if grid.nest else {}
+
+    def group(point: Vec) -> int | Vec:
+        return blocks.get(point, point)
+
+    def choose_pair(free: list[Vec], anchor: Vec, extra: float,
+                    sampled: set[Vec]) -> tuple[Vec, Vec] | None:
+        if len({group(p) for p in free}) < 2:
+            return None
+        left = min(free, key=lambda p: p.x)
+        right = max(free, key=lambda p: p.x)
+        if not _pair_spacing_ok(grid, left, right, extra):
+            return None
+        for first in sorted(free, key=lambda p: abs(p.x - anchor.x)):
+            if not (_pair_spacing_ok(grid, first, left, extra)
+                    or _pair_spacing_ok(grid, first, right, extra)):
+                continue
+            partners = [p for p in free if group(p) != group(first)]
+            # Keep the original seeded choice when it already qualifies.
+            second = rng.choice([p for p in partners if p in sampled] or partners)
+            if _pair_spacing_ok(grid, first, second, extra):
+                return first, second
+            valid = [p for p in partners if _pair_spacing_ok(grid, first, p, extra)]
+            if valid:
+                return first, rng.choice([p for p in valid if p in sampled] or valid)
+        return None
+
+    reserved: set[int | Vec] = set()
+    for side in sides:
+        available = [i for i, p in enumerate(sites) if group(p) not in reserved]
+        support = max(available, key=lambda i: side * circles[i].center.y + circles[i].radius)
+        anchor = sites[support]
+        edge = extrema[support]
+        owners = {group(sites[i]): i for i in available}
+        sampled = set(sites)
+        for row in _pair_rows(grid, anchor):
+            free = [p for p in row if group(p) not in reserved]
+            # Moving inward from a sparse rim uses the largest foundation radius.
+            inward = side * (row[0].y - anchor.y) < -EPS * grid.step
+            radius = grid.foundation_radii[-1] if inward else circles[support].radius
+            # Left/right snaps offset the two centers outward by one radius each.
+            extra = 2 * radius if edge.x and grid.snap_type != "center" else 0
+            pair = choose_pair(free, anchor, extra, sampled)
+            if pair:
+                break
+        else:
+            return False
+
+        # Reuse a selected block's own slot. A new block replaces the nearest
+        # unreserved sample, keeping the density budget and other draws intact.
+        first, second = pair
+        used = {owners[group(p)] for p in pair if group(p) in owners}
+        limit = side * grid.place(first, radius, edge).center.y + radius
+        for p in pair:
+            index = owners.get(group(p))
+            if index is None:
+                index = min((i for i in available if i not in used),
+                            key=lambda i: (i != support, (sites[i] - p).length()))
+                used.add(index)
+            if edge.x:
+                edge = Vec(1 if p.x == min(first.x, second.x) else -1, 0)
+            sites[index], extrema[index] = p, edge
+            circles[index] = grid.place(p, radius, edge)
+            reserved.add(group(p))
+
+        # Moving a pair inward can leave isolated circles beyond its support.
+        # Try smaller radii at the original anchor before moving to a free block.
+        if inward:
+            occupied = {group(p) for p in sites}
+            for i in available:
+                if i in used or side * circles[i].center.y + circles[i].radius <= limit + EPS * grid.step:
+                    continue
+                occupied.remove(group(sites[i]))
+                free_sites = [p for p in blocks if group(p) not in occupied and p != sites[i]]
+                free_sites.sort(key=lambda p: (p - sites[i]).length())
+                for p in [sites[i], *free_sites]:
+                    choices = (grid.place(p, r, extrema[i]) for r in reversed(grid.foundation_radii)
+                               if r <= circles[i].radius)
+                    fit = next((c for c in choices if side * c.center.y + c.radius < limit - EPS * grid.step), None)
+                    if fit:
+                        sites[i], circles[i] = p, fit
+                        occupied.add(group(p))
+                        break
+                else:
+                    return False
+    return True
+
+
+def _pair_tangent(base: Layout, side: int) -> Line | None:
+    """Find the actual exposed support, including the closing tangent."""
+    limit = max(side * c.center.y + c.radius for c in base.pegs)
+    tol = EPS * base.grid.step
+    for i, a in enumerate(base.pegs):
+        b = base.pegs[(i + 1) % len(base.pegs)]
+        if a.radius != b.radius or abs(a.center.y - b.center.y) > tol:
+            continue
+        if not _pair_spacing_ok(base.grid, a.center, b.center):
+            continue
+        edge = base.edge(i)
+        if all(abs(side * p.y - limit) <= tol for p in (edge.start, edge.end)):
+            return edge
+    return None
+
+
+def _foundation(grid: Grid, sites: list[Vec], rng: Random, outer: int) -> Layout:
+    """Fit the convex first contour, optionally aligning its horizontal supports."""
     if outer == CCW:
         sites.reverse()
     sizes = grid.foundation_radii
-    vertical, horizontal = CARDINALS[:2], CARDINALS[2:]
-    edges = {"horizontal-edge": horizontal, "vertical-edge": vertical}.get(grid.snap_type, CARDINALS)
-    for _ in range(32 if budget > 2 else 0):
-        extrema = rng.choices(edges, k=budget)
+    edges = grid.snap_offsets
+    mode = grid.horizontal_pair
+    sides = {"top": (-1,), "bottom": (1,), "both": (-1, 1)}.get(mode, ())
+    if mode == "either":
+        sides = (rng.choice((-1, 1)),)
+    if mode == "both" and len(sites) < 4:
+        raise ValueError("--horizontal-pair both requires four sampled sites in distinct blocks")
+    sampled = sites
+    attempts = 32 if len(sites) > 2 else 0
+    if sides:
+        # Mixed edge anchors must also expose all four extrema on the hull.
+        attempts = 256 if grid.snap_type == "edge" else 64
+    for attempt in range(attempts):
+        if sides:
+            sites = sampled.copy()
+        extrema = rng.choices(edges, k=len(sites))
         candidates = [grid.place(point, rng.choice(sizes), edge)
                       for point, edge in zip(sites, extrema)]
+        if sides:
+            if attempt and attempt % 32 == 0:
+                sides = (-sides[0],) if mode == "either" else sides[::-1]
+            if not _align_pairs(grid, sites, candidates, extrema, sides, rng):
+                continue
         order = _exposed_indices(candidates, outer)
-        if len(order) < 3:
+        if len(order) < min(3, len(sites)) or (mode == "both" and len(order) < 4):
             continue
         if grid.snap_type == "edge" and len({extrema[i] for i in order}) < min(4, len(order)):
             continue
@@ -468,8 +676,14 @@ def _foundation(grid: Grid, budget: int, rng: Random, outer: int) -> Layout:
         except InvalidPath:
             continue
         base = Layout(grid, pegs, path, grid_snaps=tuple((candidates[i], sites[i]) for i in order))
-        if _valid_returns(base):
+        base.paired_tangents = tuple(edge for side in sides
+                                     if (edge := _pair_tangent(base, side)) is not None)
+        if len(base.paired_tangents) == len(sides) and _valid_returns(base):
             return base
+
+    if mode:
+        raise ValueError(f"Could not fit --horizontal-pair {mode} with centers at least "
+                         f"{grid.pair_min_percent:g}% of the grid width apart")
 
     # Even a two-peg fallback must use sampled sites. Keep the centers apart
     # by offsetting each away from the other along its permitted axis.
@@ -487,13 +701,6 @@ def _foundation(grid: Grid, budget: int, rng: Random, outer: int) -> Layout:
     b = grid.place(end, r, last)
     return Layout(grid, [a, b], build_ring([a, b], [outer, outer]),
                   grid_snaps=((a, start), (b, end)))
-
-
-def _tangent(a: Circle, b: Circle, radius: float, fraction: float, side: int) -> tuple[Circle, Vec]:
-    delta = b.center - a.center
-    point = a.center + delta * fraction
-    normal = delta.unit().perp()
-    return Circle(point + normal * (side * radius), radius), point
 
 
 def _visible(layout: Layout, relation: LineSnap) -> bool:
@@ -526,6 +733,9 @@ def _insert(layout: Layout, after: int, extra: list[Circle], turns: list[int],
             clearance_scale: float = 1, bump: bool = False) -> Layout:
     """Rebuild the entire ring and retain only visible, non-intersecting contacts."""
     k = after + 1
+    for ref in layout.line_snaps:
+        if ref.alignment is not None and {after, k % len(layout.pegs)} & {ref.target, ref.alignment}:
+            raise InvalidPath("An insertion would split an aligned notch")
     pegs = layout.pegs[:k] + extra + layout.pegs[k:]
     if anchor is not None:
         pegs[after] = anchor
@@ -538,10 +748,11 @@ def _insert(layout: Layout, after: int, extra: list[Circle], turns: list[int],
         extension = Extension("bump", k)
     elif extension:
         extension = Extension(extension.kind, shift(extension.first))
-    refs = tuple(LineSnap(shift(r.start), shift(r.end), shift(r.target), r.point)
+    refs = tuple(replace(r, start=shift(r.start), end=shift(r.end), target=shift(r.target),
+                         alignment=shift(r.alignment) if r.alignment is not None else None)
                  for r in layout.line_snaps)
     if reference:
-        refs += (LineSnap(shift(reference.start), shift(reference.end), k, reference.point),)
+        refs += (replace(reference, start=shift(reference.start), end=shift(reference.end), target=k),)
     # A correction can shrink the next circle, and a slot can replace it.
     for ref in refs:
         following = pegs[(ref.target + 1) % len(pegs)]
@@ -552,88 +763,173 @@ def _insert(layout: Layout, after: int, extra: list[Circle], turns: list[int],
                          clearance_scale=clearance_scale,
                          arc_join=extension.first if extension else None)
     candidate = Layout(layout.grid, pegs, path, refs, tuple(map(shift, layout.supplements)),
-                       extension=extension, grid_snaps=layout.grid_snaps)
-    if not all(_visible(candidate, ref) for ref in refs):
-        raise InvalidPath("A contact would leave its visible arc")
+                       extension=extension, grid_snaps=layout.grid_snaps,
+                       paired_tangents=layout.paired_tangents,
+                       supplement_targets=tuple(map(shift, layout.supplement_targets)))
+    # An insertion before A can change its approach, even if A–E stays intact.
+    for old, k in zip(layout.supplements, candidate.supplements):
+        span = candidate.arc(k - 1).span
+        if span > pi + EPS:
+            raise InvalidPath("A corrected turn would exceed a half-turn")
+        if span < pi - EPS and layout.arc(old - 1).span >= pi - EPS:
+            raise InvalidPath("A correction would lose its parallel tangents")
+    for ref in refs:
+        if not _visible(candidate, ref):
+            raise InvalidPath("A contact would leave its visible arc")
+        if ref.axial and all(direction_entropy(candidate.edge(i)) > 0 for i in (ref.target - 1, ref.target)):
+            raise InvalidPath("A notch would lose its axis-aligned tangent")
     return candidate
 
 
-def _draw_pairs(n: int, prob: float, rng: Random) -> list[tuple[int, int]]:
-    # Sample all pairs before geometry checks so rejection cannot change other draws.
-    pairs = [pair for pair in combinations(range(n), 2) if rng.random() < prob]
+def _draw_pairs(n: int, prob: float, rng: Random, *, origin: int | None = None) -> list[tuple[int, int]]:
+    """Draw once per eligible line before any geometry checks."""
+    if origin is None:
+        candidates = combinations(range(n), 2)
+    else:
+        candidates = ((origin, j) for j in range(n) if j != origin)
+    pairs = [pair for pair in candidates if rng.random() < prob]
     rng.shuffle(pairs)
     return pairs
 
 
 def _try_snap(layout: Layout, start: int, end: int, rng: Random) -> Layout:
-    """Find an open edge for an inward arc tangent to the selected center line."""
-    pegs = layout.pegs
-    a, b = pegs[start], pegs[end]
-    axis = (b.center - a.center).unit()
-    turns = layout.turns
-    outer = layout.outer_turn
-    edges = [i for i in range(len(pegs)) if turns[i] == turns[(i + 1) % len(pegs)] == outer]
-    if not edges:
-        return layout
-    crossings = layout.grid.crossings(a.center, b.center)
-    if not crossings:
-        return layout
-    rng.shuffle(edges)
-    # Prefer a gap running along the reference line, retaining diagonal
-    # combinations when the nearly parallel gaps are occupied.
-    def misalignment(i: int) -> float:
-        line = layout.edge(i)
-        return abs(axis.cross(line.tangent(line.start)))
+    """Use the first feasible insertion when fitting the whole contour."""
+    return next(_snap_candidates(layout, start, end, rng), layout)
 
-    edges.sort(key=misalignment)
-    radii = layout.grid.radii
+
+def _notch_options(layout: Layout, start: int, end: int, rng: Random
+                   ) -> Iterator[tuple[int, Vec, Line, Arc, Line]]:
+    """Generate local contacts in grid order or enumerate the axial solutions."""
+    pegs = layout.pegs
+    origin = pegs[start].center
+    delta = pegs[end].center - origin
+    axis = delta.unit()
+    outer = layout.outer_turn
+    turns = layout.turns
+    grid = layout.grid
+    edges = [i for i in range(len(pegs))
+             if turns[i] == turns[(i + 1) % len(pegs)] == outer
+             and layout.edge(i) not in layout.paired_tangents]
+    if not edges:
+        return
+    crossings = []
+    if not grid.axial_tangents:
+        crossings = grid.crossings(origin, pegs[end].center)
+        if not crossings:
+            return
+        # Try edges parallel to the reference segment first. Shuffle ties.
+        rng.shuffle(edges)
+
+        def misalignment(i: int) -> float:
+            line = layout.edge(i)
+            return abs(axis.cross(line.tangent(line.start)))
+
+        edges.sort(key=misalignment)
+
     mean = sum(c.radius for c in pegs) / len(pegs)
     for i in edges:
-        j = (i + 1) % len(pegs)
-        if pegs[j].radius <= radii[0]:
+        before, after = pegs[i], pegs[(i + 1) % len(pegs)]
+        if after.radius <= grid.radii[0]:
             continue
-        sizes = [r for r in radii if .28 * mean <= r <= .85 * mean and r < pegs[j].radius]
-        if not sizes:
-            sizes = [radii[0]]
-        chord = pegs[j].center - pegs[i].center
-        # An inward arc runs opposite the outer turns. Its tangent at the
-        # snap point should point along the edge it replaces.
-        side = -outer if axis.dot(chord) >= 0 else outer
-        # Snap each preferred position to the closest actual crossing.
-        targets = (rng.uniform(.28, .72), .5, .25, .75)
-        # Measure from the opposite end in CCW mode, even when reversing
-        # the foundation leaves the same diagonal at the same pair indices.
-        if outer == CCW:
-            targets = tuple(1 - t for t in targets)
-        choices = [min(crossings, key=lambda t: abs(t - target)) for target in targets]
-        # Only the two adjacent arcs and the link between them change.
-        # Test the new notch against the unchanged contour before rebuilding
-        # the whole ring and both clearance contours for each attempted snap.
-        before, after = layout.arc(i), layout.arc(j)
+        sizes = [r for r in grid.radii if .28 * mean <= r <= .85 * mean and r < after.radius]
+        sizes = sizes or [grid.radii[0]]
+        side = -outer if axis.dot(after.center - before.center) >= 0 else outer
+        normal = axis.perp() * side
+        if grid.axial_tangents:
+            # Probe interior points as well, for coincident constraints and
+            # diagonal alternatives if the axis-aligned contacts fail.
+            positions = []
+            for radius in sizes:
+                roots = axial_contacts(origin, delta, normal * radius, radius, before, after)
+                positions.extend((radius, t) for t in dict.fromkeys((*roots, .25, .5, .75)))
+        else:
+            targets = (rng.uniform(.28, .72), .5, .25, .75)
+            if outer == CCW:
+                targets = tuple(1 - t for t in targets)
+            choices = [min(crossings, key=lambda t: abs(t - target)) for target in targets]
+            positions = ((rng.choice(sizes), t) for t in dict.fromkeys(choices))
+        for radius, t in positions:
+            point = origin + delta * t
+            peg = Circle(point + normal * radius, radius)
+            if not separated(before, peg) or not separated(peg, after):
+                continue
+            incoming = common_tangent(before, peg, outer, -outer)
+            outgoing = common_tangent(peg, after, -outer, outer)
+            notch = Arc(incoming.end, outgoing.start, peg, -outer)
+            if notch.contains_angle(point, 0):
+                yield i, point, incoming, notch, outgoing
+
+
+def _snap_candidates(layout: Layout, start: int, end: int, rng: Random) -> Iterator[Layout]:
+    """Validate each candidate with the same winding, visibility and clearance checks."""
+    outer = layout.outer_turn
+    options = _notch_options(layout, start, end, rng)
+    if layout.grid.axial_tangents:
+        ranked = [(sorted((direction_entropy(incoming), direction_entropy(outgoing))),
+                   (i, point, incoming, notch, outgoing))
+                  for i, point, incoming, notch, outgoing in options]
+        rng.shuffle(ranked)
+        ranked.sort(key=lambda item: item[0])
+        candidates = ((score[0] == 0, option) for score, option in ranked)
+    else:
+        candidates = ((False, option) for option in options)
+    for axial, (i, point, incoming, notch, outgoing) in candidates:
+        before_arc, after_arc = layout.arc(i), layout.arc(i + 1)
+        # Only these two arcs and the inserted notch change the signed
+        # turning angle. Reject extra revolutions before testing intersections.
+        left = Arc(before_arc.start, incoming.start, before_arc.circle, outer)
+        right = Arc(outgoing.end, after_arc.end, after_arc.circle, outer)
+        if abs(left.span + right.span - notch.span - before_arc.span - after_arc.span) > pi:
+            continue
         link = layout.edge(i)
-        fixed = [s for s in layout.path if s is not before and s is not after and s is not link]
-        for fraction in dict.fromkeys(choices):
-            radius = rng.choice(sizes)
-            peg, point = _tangent(a, b, radius, fraction, side)
-            if not separated(pegs[i], peg) or not separated(peg, pegs[j]):
-                continue
-            try:
-                incoming = common_tangent(pegs[i], peg, outer, -outer)
-                outgoing = common_tangent(peg, pegs[j], -outer, outer)
-                notch = Arc(incoming.end, outgoing.start, peg, -outer)
-                if not notch.contains_angle(point, 0):
-                    continue
-                if any(intersects(part, s, 0) for s in fixed for part in (incoming, outgoing, notch)):
-                    continue
-                return _insert(layout, i, [peg], [-outer], LineSnap(start, end, i + 1, point))
-            except InvalidPath:
-                continue
-    return layout
+        fixed = (s for s in layout.path if s is not before_arc and s is not after_arc and s is not link)
+        if any(intersects(part, s, 0) for s in fixed for part in (incoming, outgoing, notch)):
+            continue
+        try:
+            ref = LineSnap(start, end, i + 1, point, axial=axial)
+            yield _insert(layout, i, [notch.circle], [-outer], ref)
+        except InvalidPath:
+            continue
 
 
 def _second_stage(base: Layout, budget: int, prob: float, rng: Random) -> Layout:
-    """Sample each unordered pair once, then fit the snaps and their return arcs."""
-    pairs = _draw_pairs(len(base.pegs), prob, rng)
+    """Select a single origin before or after sampling, or use all sampled pairs."""
+    n = len(base.pegs)
+    mode = base.grid.center_line_mode
+    origin = rng.randrange(n) if mode == "radial" else None
+    pairs = _draw_pairs(n, prob, rng, origin=origin)
+    if mode != "radial-max":
+        return _fit_pairs(base, budget, pairs, rng)
+    if not pairs or n >= budget:
+        return base
+
+    # Each sampled pair can radiate from either endpoint.
+    rays: dict[int, list[tuple[int, int]]] = {}
+    for i, j in pairs:
+        rays.setdefault(i, []).append((i, j))
+        rays.setdefault(j, []).append((j, i))
+    # Keep the previous trial order so the same seed reproduces the
+    # earlier placement attempts. Only completed fits count toward the score.
+    groups = list(rays.values())
+    rng.shuffle(groups)
+    groups.sort(key=len, reverse=True)
+    best: list[Layout] = []
+    maximum = 0
+    for group in groups:
+        trial = _fit_pairs(base, budget, group, rng)
+        count = len(trial.line_snaps)
+        if count > maximum:
+            maximum = count
+            best = [trial]
+        elif count == maximum and count:
+            best.append(trial)
+    if not best:
+        return base
+    return rng.choice(best) if len(best) > 1 else best[0]
+
+
+def _fit_pairs(base: Layout, budget: int, pairs: list[tuple[int, int]], rng: Random) -> Layout:
+    """Fit one set of center lines without redrawing pairs or changing origins."""
     # Fit the whole contour first. If it fails, replay the same pair draws
     # with alternative positions, admitting only individually repairable steps.
     outline = base
@@ -643,16 +939,25 @@ def _second_stage(base: Layout, budget: int, prob: float, rng: Random) -> Layout
             if len(layout.pegs) >= budget:
                 break
             indices = layout.foundation
-            trial = _try_snap(layout, indices[i], indices[j], rng)
-            if trial is layout:
+            if not incremental:
+                layout = _try_snap(layout, indices[i], indices[j], rng)
                 continue
-            if incremental:
+            retry_state = None
+            for trial in _snap_candidates(layout, indices[i], indices[j], rng):
                 corrected = _fit_returns(trial)
-                if corrected is None:
-                    continue
-                outline = corrected
-            # Keep C out of subsequent snap trials.
-            layout = trial
+                if corrected is not None:
+                    # Keep return corrections out of subsequent snap trials.
+                    outline, layout = corrected, trial
+                    break
+                if retry_state is None:
+                    # Diagnose a blocked return on a copy. Never use that
+                    # unprotected path as a candidate for the actual outline.
+                    if not layout.paired_tangents or _fit_returns(replace(trial, paired_tangents=())) is None:
+                        break
+                    retry_state = rng.getstate()
+            if retry_state is not None:
+                # Extra searches must not consume later pairs' random draws.
+                rng.setstate(retry_state)
         if not incremental:
             corrected = _fit_returns(layout)
             if corrected is not None:
@@ -681,25 +986,34 @@ def _fit_returns(layout: Layout) -> Layout | None:
     # Actual intersections, tangency, and snap visibility are always checked.
     for scale in (1, .5):
         candidate = _supplement(layout, clearance_scale=scale)
-        if _valid_returns(candidate):
+        if all(edge in candidate.path for edge in layout.paired_tangents) and _valid_returns(candidate):
             return candidate
     return None
 
 
 def _supplement(layout: Layout, *, clearance_scale: float = 1) -> Layout:
-    """Split tight turns at A, keeping its outgoing sweep at most a half-turn."""
+    """Insert E after A using the selected direction and distance reference."""
     outer = layout.outer_turn
-    # Traverse the original edges backwards. A newly inserted C is never
-    # reconsidered as an A or B on this pass, including at the closing seam.
-    for i in reversed(range(len(layout.pegs))):
+    center_line = layout.grid.supplement_snap_type == "center-line"
+    offset = 1 if center_line else 2
+    # Use the order before this pass, including across the closing seam.
+    # Traversing backwards keeps each remaining A at its original index.
+    original = layout.pegs
+    for i in reversed(range(len(original))):
         arc = layout.arc(i)
         if arc.turn != outer or arc.span < pi - EPS:
             continue
-        a, b = layout.pegs[i], layout.pegs[(i + 1) % len(layout.pegs)]
+        if layout.paired_tangents and layout.edge(i) in layout.paired_tangents:
+            continue
+        a = layout.pegs[i]
         if not contains_point(layout.path, a.center):
             continue
-        # Keep the original centers, so every reference line and snap stays
-        # fixed. Start at A's current size, then go down one level at a time.
+        # A → C → B becomes A → E → C → B. Never shorten AE on a retry.
+        target = original[(i + offset) % len(original)]
+        delta = target.center - a.center
+        spacing = .38 * delta.length()
+        if spacing <= EPS * layout.grid.step:
+            continue
         smaller = [r for r in layout.grid.foundation_radii if r < a.radius]
         previous = layout.pegs[i - 1]
         previous_turn = layout.turns[i - 1]
@@ -709,18 +1023,129 @@ def _supplement(layout: Layout, *, clearance_scale: float = 1) -> Layout:
                 # Resizing A also changes its incoming tangent.
                 line = common_tangent(previous, anchor, previous_turn, outer)
                 incoming = line.tangent(line.end)
-                delta = b.center - a.center
-                # The outer tangent of equal circles is parallel to AC.
-                if angle(incoming, delta, outer) > pi + EPS:
-                    delta = incoming * -delta.length()
-                c = Circle(a.center + delta * .38, radius)
-                candidate = _insert(layout, i, [c], [outer], anchor=anchor,
+                # The tangent between equal circles is parallel to AE.
+                # When AC would turn too far, retain the distance and reverse.
+                on_line = center_line and angle(incoming, delta, outer) <= pi + EPS
+                travel = delta * .38 if on_line else incoming * -spacing
+                e = Circle(a.center + travel, radius)
+                candidate = _insert(layout, i, [e], [outer], anchor=anchor,
                                     clearance_scale=clearance_scale)
             except InvalidPath:
                 continue
-            if candidate.arc(i).span <= pi + EPS:
+            span = candidate.arc(i).span
+            if (span <= pi + EPS and (on_line or span >= pi - EPS)
+                    and candidate.arc(i + 1).span < pi - EPS
+                    and all(edge in candidate.path for edge in layout.paired_tangents)):
                 candidate.supplements += (i + 1,)
                 layout = candidate
+                break
+    if layout.supplements:
+        # Map the original neighbors to their final indices after this pass.
+        order = [j for j in range(len(layout.pegs)) if j not in layout.supplements]
+        targets = {j: order[(n + offset) % len(order)] for n, j in enumerate(order)}
+        layout.supplement_targets = tuple(targets[k - 1] for k in layout.supplements)
+    return layout
+
+
+def _alignment_sites(grid: Grid, origin: Vec, along: Vec, occupied: set[Vec]) -> Iterator[Vec]:
+    """Find the row or column of anchors for one choice of snap offset."""
+    if grid.nest:
+        for block in grid.nest.blocks:
+            if occupied.isdisjoint(block):
+                yield from block
+        return
+
+    # Only one column or staggered row could fit. Check the exact
+    # displacement after reconstructing each center with Grid.place.
+    if along.y:
+        i = round(origin.x / grid.pitch)
+        if 0 <= i < grid.cols:
+            for j in range(grid.rows):
+                yield grid.point(i, j)
+    else:
+        for i in range(grid.cols):
+            j = round((origin.y - grid.point(i, 0).y) / grid.step)
+            if 0 <= j < grid.rows:
+                yield grid.point(i, j)
+
+
+def _alignment_candidates(layout: Layout, target: int, side: int) -> Iterator[tuple[Circle, Vec | None]]:
+    """Fit D between C and the neighbor on its diagonal side (-1 before, +1 after)."""
+    grid = layout.grid
+    outer = layout.outer_turn
+    c = layout.pegs[target]
+    neighbor = layout.pegs[(target + side) % len(layout.pegs)]
+    radius = neighbor.radius
+    gap = radius + c.radius
+    delta = neighbor.center - c.center
+    tol = EPS * grid.step
+    for tangent in CARDINALS:
+        # The opposite turns put C and D on opposite sides of the tangent.
+        # The remaining free coordinate is the length of the cross tangent.
+        normal = tangent.perp() * outer
+        along = tangent * side
+        depth, limit = delta.dot(normal), delta.dot(along)
+        # D must turn outward by less than a half-turn, and its
+        # projection along the new tangent must fall between C and its neighbor.
+        if depth <= gap + tol or limit <= tol:
+            continue
+        origin = c.center + normal * gap
+        occupied = {p for _, p in layout.grid_snaps}
+        occupied.update(r.alignment_anchor for r in layout.line_snaps if r.alignment_anchor is not None)
+        snapped = []
+        for extremum in grid.snap_offsets:
+            start = origin + extremum * radius
+            for point in _alignment_sites(grid, start, along, occupied):
+                if point in occupied:
+                    continue
+                d = grid.place(point, radius, extremum)
+                offset = d.center - origin
+                run = offset.dot(along)
+                if abs(offset.dot(normal)) <= tol and tol < run <= limit + tol:
+                    snapped.append((run, d, point))
+        # At the far limit D and its equal-radius neighbor have the
+        # same projection along the cross tangent, so D turns exactly 90°.
+        # Keep the anchor when the right-angle solution is also on the grid.
+        snapped.sort(key=lambda item: -item[0])
+        if snapped and abs(snapped[0][0] - limit) <= tol:
+            _, d, point = snapped.pop(0)
+            yield d, point
+        else:
+            yield Circle(origin + along * limit, radius), None
+        for _, d, point in snapped:
+            yield d, point
+        for run in dict.fromkeys((limit * gap / depth, limit * .75, limit * .5, limit * .25)):
+            yield Circle(origin + along * run, radius), None
+
+
+def _align_notches(layout: Layout, budget: int) -> Layout:
+    """Keep C and its contact fixed while making its second tangent axial."""
+    outer = layout.outer_turn
+    for k in range(len(layout.line_snaps)):
+        if len(layout.pegs) >= budget:
+            break
+        ref = layout.line_snaps[k]
+        target = ref.target
+        incoming = direction_entropy(layout.edge(target - 1)) == 0
+        outgoing = direction_entropy(layout.edge(target)) == 0
+        if incoming == outgoing:
+            continue
+        side = 1 if incoming else -1
+        after = target if incoming else target - 1
+        if after in layout.supplements or (layout.extension and after == layout.extension.snap - 1):
+            continue
+        for d, anchor in _alignment_candidates(layout, target, side):
+            try:
+                trial = _insert(layout, after, [d], [outer])
+            except InvalidPath:
+                continue
+            snap = trial.line_snaps[k]
+            if any(direction_entropy(trial.edge(i)) > 0 for i in (snap.target - 1, snap.target)):
+                continue
+            if _valid_returns(trial):
+                aligned = replace(snap, axial=True, alignment=after + 1, alignment_anchor=anchor)
+                trial.line_snaps = trial.line_snaps[:k] + (aligned,) + trial.line_snaps[k + 1:]
+                layout = trial
                 break
     return layout
 
@@ -754,8 +1179,18 @@ def _bump_candidates(layout: Layout, ref: LineSnap, rng: Random | None) -> Itera
             room = available - advance - 2 * margin
             if room < 0:
                 continue
+            # From A to the tip D, the along component is run + advance.
+            # Solve for external contact and allow equality at that boundary.
+            # Factor (rA + rd)^2 - (rA - rd + height)^2 to avoid cancellation.
+            contact = sqrt((2 * rd - height) * (2 * previous.radius + height)) - advance
+            # Round outward by a few ulps so a boundary fit cannot penetrate A.
+            scale = max(abs(origin.x), abs(origin.y), previous.radius, re, available)
+            start = max(margin, contact + 16 * ulp(scale))
             if rng is not None:
-                runs = (margin + rng.uniform(.15, .85) * room,)
+                sampled = margin + rng.uniform(.15, .85) * room
+                if start > margin + room:
+                    continue
+                runs = (max(start, sampled),)
             else:
                 # D slides along the approach axis. Its normal distance to C
                 # is fixed, so the remaining separation must come from that axis.
@@ -763,15 +1198,15 @@ def _bump_candidates(layout: Layout, ref: LineSnap, rng: Random | None) -> Itera
                 minimum = (rd + snapped.radius) * (1 + EPS)
                 gap = sqrt(max(0.0, minimum * minimum - normal * normal))
                 limit = available - advance - max(margin, gap)
-                if limit < margin:
+                if limit < start:
                     continue
                 # The separation bound itself gives a degenerate D–C tangent.
-                far = limit if gap < margin else margin + .9 * (limit - margin)
-                runs = (margin, (margin + limit) / 2, far)
+                far = limit if gap < margin else start + .9 * (limit - start)
+                runs = (start, (start + limit) / 2, far)
             for run in runs:
                 e = Circle(origin + along * run - inward * re, re)
                 d = Circle(e.center + along * advance + inward * (re + rd - height), rd)
-                if separated(d, snapped):
+                if (d.center - previous.center).length() >= previous.radius + rd and separated(d, snapped):
                     yield e, d
 
 
@@ -807,13 +1242,22 @@ def generate(grid: Grid, density: float, prob: float, seed: int,
         if not 0 <= value <= 1:
             raise ValueError(f"Expected 0 <= {name} <= 1")
     rng = Random(seed if seed >= 0 else str(seed))
-    budget = floor(grid.cols * grid.rows * density / 100 + 0.5)
+    if grid.mode == "nest":
+        grid = replace(grid, nest_seed=seed)
+    pool = len(grid.nest.sites) if grid.nest is not None else grid.cols * grid.rows
+    budget = floor(pool * density / 100 + 0.5)
+    if grid.nest is not None:
+        # A coarse subdivision can leave too few sites at the requested density.
+        budget = max(2, budget)
     if budget < 2:
         raise ValueError("Density too low for this grid. At least 2 pegs are required")
-    base = _foundation(grid, budget, rng, outer)
+    sites = _sample_sites(grid, budget, rng)
+    base = _foundation(grid, sites, rng, outer)
     layout = _second_stage(base, budget, prob, rng)
     if layout.line_snaps and budget >= len(layout.pegs) + 2 and rng.random() < bump_prob:
         layout = _bump(layout, rng)
+    if grid.axial_tangents:
+        layout = _align_notches(layout, budget)
     remaining = budget - len(layout.pegs)
     if layout.line_snaps and remaining >= 2 and rng.random() < slot_prob:
         modes = [grid.slot_type]
@@ -827,7 +1271,7 @@ def generate(grid: Grid, density: float, prob: float, seed: int,
                 layout.cutout = _cutout(layout, rng)
             if layout.open_slot or layout.cutout:
                 break
-    layout.candidate_count = budget
+    layout.candidate_count = len(sites)
     return layout
 
 

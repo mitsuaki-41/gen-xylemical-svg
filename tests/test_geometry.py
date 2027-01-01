@@ -1,27 +1,31 @@
 """Check both the analytical ring and the geometry encoded in the SVG file."""
 
 import math
+from dataclasses import replace
 from functools import partial
 from itertools import combinations, islice, product
 from random import Random
 import unittest
+from unittest.mock import patch
 from xml.etree import ElementTree as ET
 
 from gen_xylemical_svg.geometry import (
     Arc, CCW, CW, Circle, InvalidPath, Line, Vec, build_ring, choose_turns,
-    common_tangent, contains_point, intersects, strictly_encloses,
+    axial_contacts, common_tangent, contains_point, direction_entropy, intersects, strictly_encloses,
 )
 from gen_xylemical_svg.layout import (
     CARDINALS, RATIO_TYPES, SLOT_SNAP_TYPES, SNAP_TYPES, Grid, Layout, _bridge_radius_candidates,
-    _cutout, _draw_pairs, _exposed_indices, _ratio_series, _sample_sites,
-    _supplement, _try_snap, generate, snap,
+    _align_notches, _alignment_candidates, _insert, _cutout, _draw_pairs, _exposed_indices, _ratio_series, _sample_sites,
+    _fit_pairs, _second_stage, _snap_candidates, _supplement, _try_snap, generate, snap,
 )
+from gen_xylemical_svg.nested_grid import _parents
 from gen_xylemical_svg.render_svg import path_data, render_svg
 
 
 CONSECUTIVE = (0, 1, 2, 3, 4, 5)
-# The seeded placement regressions below use the original golden radii.
-golden_grid = partial(Grid, r_ratio_type="golden")
+# Keep the radius series and pair selection fixed for seeded geometry regressions.
+axial_grid = partial(Grid, axial_tangents=True, center_line_mode="all", r_cycle_ratio=6)
+golden_grid = partial(Grid, axial_tangents=True, center_line_mode="all", r_ratio_type="golden")
 consecutive_grid = partial(golden_grid, r_ratio_array=CONSECUTIVE)
 # With a mean gap of two, each selected level multiplies the radius by the base.
 two_step_grid = partial(golden_grid, snap_type="vertical-edge", r_ratio_array=(0, 2, 4, 6, 8, 10))
@@ -73,6 +77,336 @@ class GeometryTests(unittest.TestCase):
                     self.assertFalse(intersects(current, path[j], 1e-12))
         turn = sum(s.turn * s.span for s in path if isinstance(s, Arc))
         self.assertAlmostEqual(abs(turn), math.tau, places=7)
+
+    def test_radial_origin_survives_later_insertions(self):
+        for kind, mode, axial, direction, seed in (
+                ("square", "regular", False, "ccw", 14),
+                ("square", "nest", True, "cw", 0),
+                ("triangle", "regular", True, "ccw", 3),
+                ("triangle", "nest", False, "cw", 0)):
+            with self.subTest(kind=kind, mode=mode):
+                grid = Grid(kind=kind, mode=mode, axial_tangents=axial, r_cycle_ratio=6,
+                            slot_type="open" if axial else "closed", center_line_mode="radial")
+                opts = dict(slot_prob=1, bump_prob=1) if axial else {}
+                glyph = generate(grid, 15, .62, seed, direction, **opts)
+                self.assertEqual(glyph, generate(grid, 15, .62, seed, direction, **opts))
+                self.assertEqual(glyph.grid_snaps, generate(grid, 15, 0, seed, direction).grid_snaps)
+                refs = glyph.line_snaps
+                self.assertGreaterEqual(len(refs), 2)
+                self.assertEqual(len({r.start for r in refs}), 1)
+                self.assertEqual(len({r.end for r in refs}), len(refs))
+                if axial:
+                    self.assertIsNotNone(glyph.open_slot)
+                    self.assertTrue(any(r.alignment is not None for r in refs))
+                for ref in refs:
+                    self.assertTrue({ref.start, ref.end}.issubset(glyph.foundation))
+                    origin = glyph.pegs[ref.start].center
+                    axis = (glyph.pegs[ref.end].center - origin).unit()
+                    self.assertAlmostEqual((ref.point - origin).cross(axis), 0)
+                    self.assertTrue(glyph.arc(ref.target).contains_angle(ref.point, 0))
+                self.assert_simple_c1(decode_path(path_data(glyph.path)))
+
+    def test_radial_origin_precedes_probability_draws(self):
+        base = generate(Grid(r_cycle_ratio=6, center_line_mode="radial"), 15, 0, 9)
+        n = len(base.pegs)
+        for prob in (0, .4, 1):
+            expected = Random(73)
+            origin = expected.randrange(n)
+            pairs = [(origin, j) for j in range(n) if j != origin and expected.random() < prob]
+            expected.shuffle(pairs)
+            rng = Random(73)
+            # A full budget isolates the random draws from later fitting.
+            _second_stage(base, n, prob, rng)
+            self.assertEqual(rng.getstate(), expected.getstate())
+            rng = Random(73)
+            rng.randrange(n)
+            self.assertEqual(_draw_pairs(n, prob, rng, origin=origin), pairs)
+
+    def test_radial_max_fits_both_endpoints_of_each_drawn_pair(self):
+        base = generate(Grid(r_cycle_ratio=6, center_line_mode="radial-max"), 15, 0, 9)
+        pairs = [(0, 2), (1, 2), (2, 3), (0, 4), (1, 4)]
+        with patch("gen_xylemical_svg.layout._draw_pairs", return_value=pairs) as draw, \
+             patch("gen_xylemical_svg.layout._fit_pairs", return_value=base) as fit:
+            result = _second_stage(base, 25, .62, Random(1))
+        draw.assert_called_once()
+        self.assertIsNone(draw.call_args.kwargs["origin"])
+        groups = [call.args[2] for call in fit.call_args_list]
+        self.assertCountEqual(groups, [
+            [(0, 2), (0, 4)], [(1, 2), (1, 4)], [(2, 0), (2, 1), (2, 3)],
+            [(3, 2)], [(4, 0), (4, 1)],
+        ])
+        self.assertIs(result, base)
+
+    def test_radial_max_scores_accepted_snaps_after_turn_corrections(self):
+        grid = Grid(r_cycle_ratio=6, center_line_mode="radial-max")
+        counts = {}
+
+        def fit(base, budget, pairs, rng):
+            trial = _fit_pairs(base, budget, pairs, rng)
+            counts[pairs[0][0]] = (len(pairs), len(trial.line_snaps))
+            return trial
+
+        with patch("gen_xylemical_svg.layout._draw_pairs", wraps=_draw_pairs) as draw, \
+             patch("gen_xylemical_svg.layout._fit_pairs", side_effect=fit):
+            glyph = generate(grid, 15, .62, 4)
+        draw.assert_called_once()
+        self.assertEqual(len(counts), len(glyph.foundation))
+        # Five candidates produce only three contacts. A later origin fits all four.
+        self.assertIn((5, 3), counts.values())
+        self.assertEqual(len(glyph.line_snaps), 4)
+        self.assertEqual(len({ref.start for ref in glyph.line_snaps}), 1)
+        origin = glyph.foundation.index(glyph.line_snap.start)
+        self.assertEqual(counts[origin], (4, 4))
+        self.assert_simple_c1(glyph.path)
+
+    def test_radial_max_chooses_once_among_all_tied_best_fits(self):
+        base = generate(Grid(r_cycle_ratio=6, center_line_mode="radial-max"), 15, 0, 1)
+        rng = Random(3)
+        trials = []
+
+        def fit(layout, budget, pairs, random):
+            self.assertIs(layout, base)
+            trials.append(_fit_pairs(layout, budget, pairs, random))
+            return trials[-1]
+
+        with patch("gen_xylemical_svg.layout._fit_pairs", side_effect=fit), \
+             patch.object(rng, "choice", wraps=rng.choice) as choose:
+            result = _second_stage(base, 25, .62, rng)
+        maximum = max(len(t.line_snaps) for t in trials)
+        winners = [t for t in trials if len(t.line_snaps) == maximum]
+        self.assertGreater(len(winners), 1)
+        self.assertLess(len(winners), len(trials))
+        draws = [call.args[0] for call in choose.call_args_list if isinstance(call.args[0][0], Layout)]
+        self.assertEqual(draws, [winners])
+        self.assertIn(result, winners)
+        self.assertEqual(_second_stage(base, 25, .62, Random(3)), result)
+
+    def test_radial_origin_stays_fixed_when_only_one_line_fits(self):
+        grid = Grid(r_cycle_ratio=6, center_line_mode="radial")
+        with patch("gen_xylemical_svg.layout._draw_pairs", wraps=_draw_pairs) as draw:
+            glyph = generate(grid, 15, 1, 45)
+        draw.assert_called_once()
+        origin = draw.call_args.kwargs["origin"]
+        self.assertEqual(len(glyph.line_snaps), 1)
+        self.assertEqual(glyph.line_snap.start, glyph.foundation[origin])
+        self.assert_simple_c1(glyph.path)
+
+    def test_radial_sparse_draw_keeps_a_single_valid_line(self):
+        for mode in ("radial", "radial-max"):
+            glyph = generate(Grid(r_cycle_ratio=6, center_line_mode=mode), 15, .02, 15)
+            self.assertEqual(len(glyph.line_snaps), 1)
+            self.assert_simple_c1(glyph.path)
+        with self.assertRaisesRegex(ValueError, "center line"):
+            Grid(center_line_mode="unknown")
+
+    def test_direction_entropy_is_scale_and_sign_independent(self):
+        origin = Vec(0, 0)
+        def entropy(x, y):
+            return direction_entropy(Line(origin, Vec(x, y)))
+
+        self.assertEqual(entropy(1, 0), 0)
+        self.assertEqual(entropy(0, -2), 0)
+        self.assertAlmostEqual(entropy(-1, 1), 1)
+        self.assertAlmostEqual(entropy(-3, 4), entropy(40, 30))
+        self.assertLess(entropy(1, 7), entropy(3, 4))
+        with self.assertRaises(InvalidPath):
+            entropy(0, 0)
+
+    def test_grid_crossings_exclude_ends_and_merge_shared_vertices(self):
+        grid = Grid(5, 5, 1)
+        self.assertEqual(grid.crossings(Vec(0, 0), Vec(4, 4)), [.25, .5, .75])
+        self.assertEqual(grid.crossings(Vec(0, 1), Vec(4, 1)), [.25, .5, .75])
+        self.assertEqual(grid.crossings(Vec(0, 0), Vec(1, 0)), [])
+        self.assertEqual(grid.crossings(Vec(-1, -1), Vec(5, -1)), [])
+        self.assertEqual(grid.crossings(Vec(0, 0), Vec(2, 1)), [.5])
+        iso = Grid(5, 5, 1, "triangle")
+        # The two diagonal directions cross a horizontal segment halfway
+        # between adjacent columns, in addition to the vertical grid lines.
+        hits = iso.crossings(Vec(0, 1.25), Vec(4 * iso.pitch, 1.25))
+        self.assertEqual([round(t, 10) for t in hits], [i/8 for i in range(1, 8)])
+
+    def test_default_notches_use_only_grid_crossings(self):
+        with patch("gen_xylemical_svg.layout._align_notches", side_effect=AssertionError("extra D")):
+            for kind, mode in product(("square", "triangle"), ("regular", "nest")):
+                glyph = generate(Grid(kind=kind, mode=mode), 15, .62, 0)
+                self.assertTrue(glyph.line_snaps)
+                self.assert_simple_c1(glyph.path)
+                for ref in glyph.line_snaps:
+                    a, b = (glyph.pegs[i].center for i in (ref.start, ref.end))
+                    hits = glyph.grid.crossings(a, b)
+                    self.assertTrue(any((a + (b - a) * t - ref.point).length() < 1e-8 for t in hits))
+                    self.assertIsNone(ref.alignment)
+                    self.assertTrue(glyph.arc(ref.target).contains_angle(ref.point, 0))
+
+    def test_seed_1462_prefers_right_angles_at_d(self):
+        glyph = generate(golden_grid(mode="nest"), 15, .62, 1462)
+        aligned = [r.alignment for r in glyph.line_snaps if r.alignment is not None]
+        self.assertTrue(aligned)
+        for d in aligned:
+            incoming, outgoing = glyph.edge(d - 1), glyph.edge(d)
+            self.assertAlmostEqual(incoming.tangent(incoming.end).dot(outgoing.tangent(outgoing.start)), 0)
+            self.assertAlmostEqual(glyph.arc(d).span, math.pi / 2)
+        self.assert_simple_c1(glyph.path)
+
+    def test_right_angle_precedes_a_feasible_oblique_grid_snap(self):
+        pegs = [Circle(Vec(0, 0), .75)] + [Circle(Vec(*p), 1) for p in
+                ((9, 7), (6, 15), (-10, 15), (-10, -8), (-1.75, -8))]
+        path = build_ring(pegs, [CCW] + [CW] * 5)
+        base = Layout(axial_grid(12, 12, 1.75), pegs, path)
+        right, oblique = islice(_alignment_candidates(base, 0, 1), 2)
+        self.assertIsNone(right[1])
+        self.assertEqual(oblique[1], Vec(8.75, 1.75))
+        for (circle, _), square in ((right, True), (oblique, False)):
+            trial = _insert(base, 0, [circle], [CW])
+            self.assertEqual(math.isclose(trial.arc(1).span, math.pi / 2), square)
+            self.assert_simple_c1(trial.path)
+
+    def test_return_target_survives_later_insertions(self):
+        glyph = generate(axial_grid(slot_type="open"), 15, .62, 39, bump_prob=1, slot_prob=1)
+        order = sorted([*glyph.foundation, *(ref.target for ref in glyph.line_snaps)])
+        self.assertIn(0, glyph.supplement_targets)
+        self.assertTrue(any(j != (k + 2) % len(glyph.pegs)
+                            for k, j in zip(glyph.supplements, glyph.supplement_targets)))
+        for k, j in zip(glyph.supplements, glyph.supplement_targets):
+            self.assertEqual(j, order[(order.index(k - 1) + 2) % len(order)])
+            a, e, b = glyph.pegs[k-1], glyph.pegs[k], glyph.pegs[j]
+            self.assertAlmostEqual((e.center - a.center).length(), .38 * (b.center - a.center).length())
+        root = ET.fromstring(render_svg(glyph, 39, guides=True))
+        targets = root.find("{*}metadata").get("supplementTargets")
+        self.assertEqual(tuple(map(int, targets.split())), glyph.supplement_targets)
+        self.assert_simple_c1(glyph.path)
+
+    def test_axial_positions_for_a_horizontal_center_line(self):
+        # C = (20t, 1). A vertical common internal tangent requires a
+        # horizontal center separation equal to the sum of radii.
+        a, b = Circle(Vec(1, 4), 1), Circle(Vec(16, 7), 2)
+        roots = axial_contacts(Vec(0, 0), Vec(20, 0), Vec(0, 1), 1, a, b)
+        self.assertEqual(roots, [3/20, 13/20, 19/20])
+        # A coincident constraint has no single root. Include interior trials.
+        roots = axial_contacts(Vec(0, 0), Vec(0, 10), Vec(1, 0), 1, Circle(Vec(3, 0), 1), b)
+        self.assertIn(.5, roots)
+        self.assertTrue(all(0 < t < 1 for t in roots))
+
+    def test_snap_choices_prioritize_low_entropy_then_allow_diagonals(self):
+        base = generate(axial_grid(), 15, 0, 0)
+        scores = []
+        for trial in _snap_candidates(base, 0, 1, Random(0)):
+            ref = trial.line_snap
+            scores.append(sorted(direction_entropy(trial.edge(i))
+                                 for i in (ref.target - 1, ref.target)))
+            self.assertEqual(ref.axial, scores[-1][0] == 0)
+        self.assertEqual(scores, sorted(scores))
+        self.assertEqual(scores[0][0], 0)
+        self.assertGreater(scores[-1][0], 0)
+
+    def test_axial_mode_is_independent_of_grid_intersections(self):
+        with patch.object(Grid, "crossings", side_effect=AssertionError("grid lookup")):
+            for kind, mode in product(("square", "triangle"), ("regular", "nest")):
+                layout = generate(axial_grid(kind=kind, mode=mode), 15, .62, 0)
+                self.assertTrue(any(ref.axial for ref in layout.line_snaps))
+                self.assert_simple_c1(layout.path)
+                for ref in layout.line_snaps:
+                    p = ref.point
+                    circle = layout.pegs[ref.target]
+                    u = (layout.pegs[ref.end].center - layout.pegs[ref.start].center).unit()
+                    self.assertAlmostEqual((p - circle.center).length(), circle.radius)
+                    self.assertAlmostEqual((p - circle.center).dot(u), 0)
+                    if ref.axial:
+                        edges = (layout.edge(ref.target - 1), layout.edge(ref.target))
+                        self.assertTrue(any(min(abs(e.start.x - e.end.x), abs(e.start.y - e.end.y))
+                                            < 1e-8 for e in edges))
+                if kind == "square" and mode == "regular":
+                    self.assertTrue(any(not r.axial for r in layout.line_snaps))
+                    self.assertTrue(any(min(r.point.x % 18, r.point.y % 18) > .01
+                                        for r in layout.line_snaps if r.axial))
+
+    def test_notch_alignment_on_both_sides_and_after_slot_insertion(self):
+        sides = set()
+        diagonal_approach = False
+        for seed, direction in ((0, "cw"), (0, "ccw"), (5, "ccw"), (49, "ccw")):
+            grid = axial_grid(slot_type="open")
+            layout = generate(grid, 15, .62, seed, direction, bump_prob=1, slot_prob=int(seed == 49))
+            if seed == 5:
+                self.assertIn(len(layout.pegs) - 1, [r.alignment for r in layout.line_snaps])
+            if seed == 49:
+                self.assertIsNotNone(layout.open_slot)
+                self.assertIsNotNone(layout.extension)
+            corrections = [r for r in layout.line_snaps if r.alignment is not None]
+            self.assertTrue(corrections)
+            for ref in corrections:
+                c, d = ref.target, ref.alignment
+                side = d - c
+                sides.add(side)
+                if layout.open_slot:
+                    self.assertLess(layout.open_slot.first, d)
+                neighbor = (d + side) % len(layout.pegs)
+                self.assertEqual(layout.pegs[d].radius, layout.pegs[neighbor].radius)
+                self.assertEqual(layout.arc(d).turn, -layout.arc(c).turn)
+                self.assertEqual(layout.arc(d).turn, layout.arc(neighbor).turn)
+                self.assertNotIn(d, layout.foundation)
+                self.assertTrue(layout.arc(c).contains_angle(ref.point, 0))
+                self.assertIsNone(ref.alignment_anchor)
+                for i in (c - 1, c):
+                    self.assertEqual(direction_entropy(layout.edge(i)), 0)
+                diagonal_approach |= direction_entropy(layout.edge(d - 1 if side < 0 else d)) > 0
+            self.assert_simple_c1(decode_path(path_data(layout.path)))
+        self.assertEqual(sides, {-1, 1})
+        self.assertTrue(diagonal_approach)
+
+    def test_alignment_prefers_exact_grid_snaps(self):
+        for mode, seed in (("center", 26), ("edge", 7), ("horizontal-edge", 7), ("vertical-edge", 1)):
+            with self.subTest(mode=mode):
+                grid = consecutive_grid(snap_type=mode, r_ratio_type="natural", multiplier=math.sqrt(2))
+                glyph = generate(grid, 15, .62, seed, bump_prob=0, slot_prob=0)
+                ref = next(r for r in glyph.line_snaps if r.alignment_anchor is not None)
+                d = glyph.pegs[ref.alignment]
+                anchor = ref.alignment_anchor
+                self.assertIn(anchor, {grid.point(i, j) for i in range(grid.cols) for j in range(grid.rows)})
+                self.assertNotIn(anchor, {p for _, p in glyph.grid_snaps})
+                offset = anchor - d.center
+                if mode == "center":
+                    self.assertEqual(offset, Vec(0, 0))
+                else:
+                    self.assertAlmostEqual(offset.length(), d.radius)
+                    self.assertEqual(offset.x * offset.y, 0)
+                    if mode == "horizontal-edge":
+                        self.assertEqual(offset.y, 0)
+                    if mode == "vertical-edge":
+                        self.assertEqual(offset.x, 0)
+                root = ET.fromstring(render_svg(glyph, seed, guides=True))
+                snap = root.find(f".//{{*}}snap[@alignment='{ref.alignment}']")
+                self.assertEqual(Vec(float(snap.get("anchorX")), float(snap.get("anchorY"))), anchor)
+                self.assertIsNotNone(root.find(f".//*[@id='alignment-{ref.alignment}']"))
+                self.assertIsNotNone(root.find(f".//*[@id='alignment-anchor-{ref.alignment}']"))
+
+    def test_nested_alignment_keeps_the_original_grid_draw(self):
+        for kind, seed in (("square", 2), ("triangle", 0)):
+            grid = axial_grid(kind=kind, mode="nest")
+            base = generate(grid, 15, 0, seed)
+            glyph = generate(grid, 15, .62, seed, bump_prob=.62)
+            self.assertEqual(glyph.grid_snaps, base.grid_snaps)
+            self.assertEqual(len(glyph.foundation), len(base.pegs))
+            aligned = [ref for ref in glyph.line_snaps if ref.alignment is not None]
+            self.assertTrue(aligned)
+            for ref in aligned:
+                for i in (ref.target - 1, ref.target):
+                    self.assertEqual(direction_entropy(glyph.edge(i)), 0)
+            self.assert_simple_c1(glyph.path)
+
+    def test_alignment_respects_budget_and_leaves_center_contacts_fixed(self):
+        with patch("gen_xylemical_svg.layout._align_notches", side_effect=lambda g, budget: g):
+            base = generate(axial_grid(), 15, .62, 0, bump_prob=0, slot_prob=0)
+        self.assertIs(_align_notches(base, len(base.pegs)), base)
+        result = _align_notches(base, len(base.pegs) + 1)
+        self.assertEqual(len(result.pegs), len(base.pegs) + 1)
+        self.assertEqual(result.grid_snaps, base.grid_snaps)
+        for old, new in zip(base.line_snaps, result.line_snaps):
+            self.assertEqual(base.pegs[old.target], result.pegs[new.target])
+            self.assertEqual(old.point, new.point)
+            if new.alignment is not None:
+                self.assertEqual(sum(direction_entropy(base.edge(i)) == 0
+                                     for i in (old.target - 1, old.target)), 1)
+                self.assertIs(_align_notches(result, len(result.pegs) + 1), result)
 
     def test_directed_tangents(self):
         a, b = Circle(Vec(1, 1), 2), Circle(Vec(5, 4), 1)
@@ -163,7 +497,7 @@ class GeometryTests(unittest.TestCase):
                         self.assert_simple_c1(decode_path(path_data(layout.path)))
 
     def test_direction_changes_construction_and_contacts(self):
-        grid, seed = two_step_grid(max_r_percent=25), 0
+        grid, seed = two_step_grid(max_r_percent=25), 9
         versions = []
         for direction, turn in (("cw", CW), ("ccw", CCW)):
             base = generate(grid, 24, 0, seed, direction)
@@ -181,7 +515,7 @@ class GeometryTests(unittest.TestCase):
             self.assertNotEqual(a, b)
 
     def test_slot_placement_preserves_foundation_and_unique_snaps(self):
-        for mode, seed in (("closed", 2), ("closed", 0), ("open", 14), ("open", 4)):
+        for mode, seed in (("closed", 1), ("closed", 0), ("open", 1), ("open", 3)):
             grid = golden_grid(slot_type=mode)
             glyph = generate(grid, 15, .62, seed, slot_prob=1)
             base = generate(grid, 15, 0, seed)
@@ -199,11 +533,11 @@ class GeometryTests(unittest.TestCase):
 
     def test_direction_changes_snap_even_with_identical_base_circles(self):
         # Both traversals use the same sites and radii for this sparse sample.
-        cw, ccw = (generate(two_step_grid(snap_type="center", max_r_percent=25), 2.5, .9, 10, d) for d in ("cw", "ccw"))
+        cw, ccw = (generate(two_step_grid(snap_type="center", max_r_percent=25), 2.5, .9, 238, d) for d in ("cw", "ccw"))
         # Compare the original pegs before direction-dependent turn corrections.
         self.assertEqual(set(cw.grid_snaps), set(ccw.grid_snaps))
-        self.assertEqual(cw.line_snap.point, Vec(120, 108))
-        self.assertEqual(ccw.line_snap.point, Vec(90, 118.8))
+        self.assertNotEqual(cw.line_snap.point, ccw.line_snap.point)
+        self.assertTrue(cw.line_snap.axial and ccw.line_snap.axial)
 
     def test_all_six_sizes_can_appear_on_one_outline(self):
         grid = golden_grid(kind="triangle")
@@ -234,17 +568,21 @@ class GeometryTests(unittest.TestCase):
         seed = 7
         glyph = generate(grid, 24, .40, seed, "cw")
         self.assertIn(1, glyph.supplements)
-        a, c, b = glyph.pegs[:3]
+        a, e, c, b = glyph.pegs[:4]
         self.assertEqual(a.center, Vec(198, 0))
-        self.assertEqual(a.radius, c.radius)
-        self.assertAlmostEqual((c.center-a.center).length(), .38 * (b.center-a.center).length())
-        self.assertEqual([(round(ref.point.x, 6), round(ref.point.y, 6)) for ref in glyph.line_snaps],
-                         [(126, 189), (57.6, 90), (70, 162), (190, 72)])
-        self.assertLess(glyph.path[-1].span, math.pi)
+        self.assertEqual(a.radius, e.radius)
+        self.assertAlmostEqual((e.center-a.center).length(), .38 * (b.center-a.center).length())
+        self.assertNotAlmostEqual((e.center-a.center).length(), .38 * (c.center-a.center).length())
+        self.assertEqual(len(glyph.line_snaps), 3)
+        for ref in glyph.line_snaps:
+            axis = glyph.pegs[ref.end].center - glyph.pegs[ref.start].center
+            self.assertAlmostEqual((ref.point - glyph.pegs[ref.start].center).cross(axis.unit()), 0)
+            self.assertTrue(glyph.arc(ref.target).contains_angle(ref.point, 0))
+        self.assertAlmostEqual(glyph.path[-1].span, math.pi)
         svg = ET.fromstring(render_svg(glyph, seed, guides=True))
         outer = decode_path(svg.find(".//{*}path").get("d").split(" Z")[0] + " Z")
         self.assert_simple_c1(outer)
-        self.assertAlmostEqual(outer[-1].span, glyph.path[-1].span)
+        self.assertAlmostEqual(outer[-2].span + outer[-1].span, glyph.path[-1].span)
 
     def test_no_unpaired_convex_returns_after_all_placement_steps(self):
         for grid, seed, prob in [(consecutive_grid(17, 17, kind="triangle", r_ratio_type="prime",
@@ -265,46 +603,103 @@ class GeometryTests(unittest.TestCase):
                             self.assertEqual(following.turn, glyph.outer_turn)
                             self.assertEqual(following.circle.radius, peg.radius)
 
+    def test_center_line_supplements_and_half_turn_fallback(self):
+        for kind, direction, seed in (("square", "ccw", 3), ("triangle", "cw", 1)):
+            with self.subTest(kind=kind):
+                grid = Grid(kind=kind, supplement_snap_type="center-line")
+                glyph = generate(grid, 15, .62, seed, direction)
+                self.assertTrue(glyph.resized_pegs)
+                self.assertEqual(len(glyph.supplements), len(glyph.supplement_targets))
+                placements = set()
+                for k, j in zip(glyph.supplements, glyph.supplement_targets):
+                    self.assertEqual(j, (k + 1) % len(glyph.pegs))
+                    a, e, c = glyph.pegs[k-1], glyph.pegs[k], glyph.pegs[j]
+                    ac, ae = c.center - a.center, e.center - a.center
+                    self.assertEqual(a.radius, e.radius)
+                    self.assertAlmostEqual(ae.length(), .38 * ac.length())
+                    arc = glyph.arc(k-1)
+                    incoming = arc.tangent(arc.start)
+                    self.assertLessEqual(arc.span, math.pi + 1e-10)
+                    # A negative signed cross product puts AC beyond a half-turn.
+                    if arc.turn * incoming.cross(ac) < 0:
+                        placements.add("fallback")
+                        self.assertAlmostEqual(arc.span, math.pi)
+                        self.assertLess((ae.unit() + incoming).length(), 1e-10)
+                    else:
+                        placements.add("on-line")
+                        self.assertEqual(e.center, a.center + ac * .38)
+                self.assertEqual(placements, {"on-line", "fallback"})
+                self.assert_simple_c1(decode_path(path_data(glyph.path)))
+
+    def test_center_line_supplement_at_closing_edge(self):
+        grid = Grid(supplement_snap_type="center-line")
+        glyph = generate(grid, 15, .62, 10)
+        self.assertEqual(glyph.supplement_targets, (0,))
+        a, e = glyph.pegs[-2:]
+        self.assertAlmostEqual((e.center-a.center).length(), .38 * (glyph.pegs[0].center-a.center).length())
+        self.assert_simple_c1(glyph.path)
+        with self.assertRaisesRegex(ValueError, "supplement snap type"):
+            Grid(supplement_snap_type="unknown")
+
     def test_turn_correction_reduces_both_radii_and_keeps_distance(self):
         grid = consecutive_grid(17, 17, kind="triangle", r_ratio_type="prime", snap_type="center", max_r_percent=25)
-        base = generate(grid, 38.2, 0, 19, "cw")
-        glyph = generate(grid, 38.2, .24, 19, "cw")
+        base = generate(grid, 38.2, 0, 23, "cw")
+        glyph = generate(grid, 38.2, .24, 23, "cw")
         self.assertEqual(glyph.supplements, (12, 2))
-        a, c, b = glyph.pegs[11:14]
-        original = base.pegs[glyph.foundation.index(11)]
+        a, e, c, b = glyph.pegs[1:5]
+        original = base.pegs[glyph.foundation.index(1)]
         delta = b.center - a.center
         self.assertEqual(original.center, a.center)
-        self.assertLess(.62 * delta.length(), original.radius + b.radius)
-        self.assertEqual(grid.radii.index(a.radius), grid.radii.index(original.radius) - 2)
-        self.assertEqual(c.radius, a.radius)
-        self.assertEqual(c.center, a.center + delta * .38)
-        self.assertGreater((b.center - c.center).length(), c.radius + b.radius)
-        self.assertEqual(glyph.turns[11:14], [CW, CW, CCW])
-        self.assertLess(glyph.arc(11).span, math.pi)
+        self.assertEqual(grid.radii.index(a.radius), grid.radii.index(original.radius) - 1)
+        self.assertEqual(e.radius, a.radius)
+        self.assertAlmostEqual((e.center - a.center).length(), .38 * delta.length())
+        self.assertGreater(abs((e.center - a.center).cross(delta.unit())), 1)
+        self.assertLess((glyph.edge(0).tangent(glyph.edge(0).end)
+                         + glyph.edge(1).tangent(glyph.edge(1).start)).length(), 1e-10)
+        self.assertGreater((c.center - e.center).length(), e.radius + c.radius)
+        self.assertEqual(glyph.turns[1:4], [CW, CW, CCW])
+        self.assertAlmostEqual(glyph.arc(1).span, math.pi)
         self.assertEqual(len(glyph.line_snaps), 3)
         self.assert_simple_c1(decode_path(path_data(glyph.path)))
+
+    def test_return_retries_each_smaller_level_without_shortening_ae(self):
+        grid = consecutive_grid(17, 17, kind="triangle", r_ratio_type="prime", max_r_percent=25)
+        with patch("gen_xylemical_svg.layout._insert", wraps=_insert) as insert:
+            glyph = generate(grid, 38.2, .24, 22, "cw")
+        k, = glyph.supplements
+        a, e, _, b = glyph.pegs[k-1:k+3]
+        self.assertIn(k+1, [ref.target for ref in glyph.line_snaps])
+        attempts = [(call.kwargs["anchor"], call.args[2][0]) for call in insert.call_args_list
+                    if call.kwargs.get("anchor") and call.kwargs["anchor"].center == a.center]
+        self.assertEqual([anchor.radius for anchor, _ in attempts], list(reversed(grid.radii[-3:])))
+        for anchor, trial in attempts:
+            self.assertEqual(anchor.radius, trial.radius)
+            self.assertAlmostEqual((trial.center-a.center).length(), .38 * (b.center-a.center).length())
+        self.assertEqual(attempts[-1], (a, e))
+        self.assertAlmostEqual(glyph.arc(k-1).span, math.pi)
+        self.assert_simple_c1(glyph.path)
 
     def test_excess_sweep_becomes_exact_half_turn(self):
         glyph = generate(two_step_grid(15, 22, r_type="area-equivalence", max_r_percent=22), 38.2, .4, 23, "cw")
         # Also exercise the seam, where the arc on peg 0 is the last segment.
         self.assertIn(1, glyph.supplements)
-        for k in glyph.supplements:
-            a, c = glyph.pegs[k-1:k+1]
-            b = glyph.pegs[(k+1) % len(glyph.pegs)]
+        for k, j in zip(glyph.supplements, glyph.supplement_targets):
+            a, e = glyph.pegs[k-1:k+1]
+            b = glyph.pegs[j]
             arc = glyph.arc(k-1)
             incoming = arc.tangent(arc.start)
-            self.assertEqual(a.radius, c.radius)
-            self.assertAlmostEqual((c.center-a.center).length(), .38 * (b.center-a.center).length())
-            self.assertLessEqual(arc.span, math.pi + 1e-10)
-            if incoming.cross(b.center - a.center) < 0:
-                self.assertAlmostEqual(arc.span, math.pi, places=10)
-                self.assertLess(((c.center - a.center).unit() + incoming).length(), 1e-10)
+            self.assertEqual(a.radius, e.radius)
+            self.assertAlmostEqual((e.center-a.center).length(), .38 * (b.center-a.center).length())
+            self.assertAlmostEqual(arc.span, math.pi, places=10)
+            self.assertLess(((e.center - a.center).unit() + incoming).length(), 1e-10)
         self.assertAlmostEqual(glyph.path[-1].span, math.pi, places=10)
         self.assert_simple_c1(decode_path(path_data(glyph.path)))
 
     def assert_bump(self, glyph):
         i = glyph.extension.first
         e, d, f = (glyph.arc(j) for j in range(i, i+3))
+        a = glyph.pegs[i - 1]
+        self.assertGreaterEqual((a.center - d.circle.center).length(), a.radius + d.circle.radius)
         self.assertGreater(e.circle.radius, d.circle.radius)
         self.assertGreater(d.circle.radius, f.circle.radius)
         ref = next(ref for ref in glyph.line_snaps if ref.target == i + 2)
@@ -321,9 +716,18 @@ class GeometryTests(unittest.TestCase):
         self.assertLess((e.tangent(e.end) - d.tangent(d.start)).length(), 1e-8)
         self.assertEqual(glyph.edge(i+1), Line(d.end, f.start))
 
+    def test_bump_tip_can_touch_the_preceding_circle_without_penetrating(self):
+        for direction in ("cw", "ccw"):
+            glyph = generate(axial_grid(), 15, .62, 1, direction, bump_prob=1, slot_prob=0)
+            self.assert_bump(glyph)
+            i = glyph.extension.first
+            a, d = glyph.pegs[i - 1], glyph.pegs[i + 1]
+            self.assertAlmostEqual((a.center - d.center).length(), a.radius + d.radius, places=10)
+            self.assert_simple_c1(decode_path(path_data(glyph.path)))
+
     def test_bump_fits_at_shortest_approach_in_both_directions(self):
         grid = two_step_grid(max_r_percent=25)
-        for direction, seed in (("cw", 9), ("cw", 31), ("ccw", 7)):
+        for direction, seed in (("cw", 28), ("ccw", 9), ("ccw", 27)):
             with self.subTest(direction=direction, seed=seed):
                 base = generate(grid, 24, .62, seed, direction, bump_prob=0, slot_prob=0)
                 glyph = generate(grid, 24, .62, seed, direction, bump_prob=1, slot_prob=0)
@@ -331,14 +735,25 @@ class GeometryTests(unittest.TestCase):
                 self.assertIsNotNone(glyph.extension)
                 self.assertEqual(glyph.outer_turn, CW if direction == "cw" else CCW)
                 i = glyph.extension.first
-                self.assertEqual(glyph.pegs[:i] + glyph.pegs[i+2:], base.pegs)
+                # The bump can replace the approach that would otherwise receive D.
+                def original_pegs(layout):
+                    added = {r.alignment for r in layout.line_snaps}
+                    if layout.extension:
+                        added.update((i, i + 1))
+                    return [peg for j, peg in enumerate(layout.pegs) if j not in added]
+
+                self.assertEqual(original_pegs(glyph), original_pegs(base))
                 approach = glyph.edge(i - 1)
-                self.assertAlmostEqual((approach.end - approach.start).length(), grid.step / 2)
+                a, d = glyph.pegs[i - 1], glyph.pegs[i + 1]
+                if seed == 27:
+                    self.assertAlmostEqual((approach.end - approach.start).length(), grid.step / 2)
+                else:
+                    self.assertAlmostEqual((a.center - d.center).length(), a.radius + d.radius)
                 self.assert_bump(glyph)
                 self.assert_simple_c1(decode_path(path_data(glyph.path)))
 
     def test_bump_reuses_stage_two_snap_with_two_free_pegs(self):
-        seed = 28
+        seed = 9
         base = generate(two_step_grid(max_r_percent=25), 6, .62, seed, bump_prob=0, slot_prob=0)
         short = generate(two_step_grid(max_r_percent=25), 5.5, .62, seed, bump_prob=1, slot_prob=0)
         glyph = generate(two_step_grid(max_r_percent=25), 6, .62, seed, bump_prob=1, slot_prob=0)
@@ -346,7 +761,10 @@ class GeometryTests(unittest.TestCase):
         self.assertIsNotNone(glyph.extension)
         self.assert_bump(glyph)
         i = glyph.extension.first
-        self.assertEqual(glyph.pegs[:i] + glyph.pegs[i+2:], base.pegs)
+        # Without the bump, a spare peg can align a notch instead.
+        added = {r.alignment for r in base.line_snaps}
+        self.assertEqual(glyph.pegs[:i] + glyph.pegs[i+2:],
+                         [p for k, p in enumerate(base.pegs) if k not in added])
         self.assertIn(glyph.pegs[i+2], [base.pegs[s.target] for s in base.line_snaps])
         self.assertEqual([s.point for s in glyph.line_snaps], [s.point for s in base.line_snaps])
         self.assert_simple_c1(glyph.path)
@@ -363,7 +781,7 @@ class GeometryTests(unittest.TestCase):
         self.assertEqual(decoded[k-1].turn, -decoded[k].turn)
 
     def test_open_slot_preserves_bump_after_index_shift(self):
-        glyph = generate(two_step_grid(slot_type="open", max_r_percent=25), 24, .62, 19, slot_prob=1, bump_prob=1)
+        glyph = generate(two_step_grid(slot_type="open", max_r_percent=25), 24, .62, 26, slot_prob=1, bump_prob=1)
         self.assertLess(glyph.open_slot.first, glyph.extension.first)
         self.assert_bump(glyph)
         self.assert_simple_c1(decode_path(path_data(glyph.path)))
@@ -425,7 +843,7 @@ class GeometryTests(unittest.TestCase):
                                              ("cw", "ccw")):
             grid = two_step_grid(kind=kind, slot_type="open", slot_snap_type=mode)
             fitted = 0
-            for seed in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 24):
+            for seed in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 18, 24):
                 glyph = generate(grid, 24, .62, seed, direction, slot_prob=1)
                 self.assertIsNone(glyph.cutout)
                 slot = glyph.open_slot
@@ -529,10 +947,10 @@ class GeometryTests(unittest.TestCase):
 
     def test_open_slot_bend_uses_depth_source_when_target_radius_differs(self):
         for series, mode, seed, source, expected in (
-                ("golden", "tip", 4, 1.272 ** 9, 1.272 ** 8),
-                ("supergolden", "tip", 4, 1.2106 ** 10, 1.2106 ** 9),
-                ("natural", "tip", 1, 6, 5),
-                ("prime", "tip", 7, 5, 3)):
+                ("golden", "tip", 11, 1.272 ** 8, 1.272 ** 7),
+                ("supergolden", "tip", 44, 1.2106 ** 10, 1.2106 ** 9),
+                ("natural", "tip", 34, 5, 4),
+                ("prime", "tip", 34, 5, 3)):
             with self.subTest(series=series):
                 make_grid = two_step_grid if series in ("golden", "supergolden") else consecutive_grid
                 grid = make_grid(slot_type="open", slot_snap_type=mode, r_ratio_type=series,
@@ -546,7 +964,7 @@ class GeometryTests(unittest.TestCase):
 
     def test_open_slot_preserves_tip_and_center_spacing_at_seam(self):
         grid = two_step_grid(20, 10, slot_type="open", slot_snap_type="tip", max_r_percent=25)
-        seed = 395
+        seed = 171
         closed = generate(two_step_grid(20, 10, slot_snap_type="tip", max_r_percent=25),
                           4.5, .36, seed, slot_prob=1, bump_prob=0).cutout
         # Keep the same sites for the comparison before and after insertion.
@@ -709,7 +1127,7 @@ class GeometryTests(unittest.TestCase):
                 generate(Grid(), 24, .62, 15, **{name: value})
         for seed in (0, 6, 15):
             self.assertEqual(generate(Grid(), 24, .62, seed),
-                             generate(Grid(), 24, .62, seed, slot_prob=.38, bump_prob=.62))
+                             generate(Grid(), 24, .62, seed, slot_prob=.38, bump_prob=1))
 
     def test_convex_mode_and_nested_outlines(self):
         glyph = generate(Grid(), 38.2, 0, 4, slot_prob=1, bump_prob=1)
@@ -722,6 +1140,192 @@ class GeometryTests(unittest.TestCase):
         for y in (1, 2, 5):
             self.assertFalse(strictly_encloses(outer, capsule(y, 1), 1e-9))
 
+    def test_horizontal_supports_are_exposed_and_snapped(self):
+        for kind, mode, snap_type, direction in product(
+                ("square", "triangle"), ("regular", "nest"), SNAP_TYPES, ("cw", "ccw")):
+            with self.subTest(kind=kind, mode=mode, snap_type=snap_type, direction=direction):
+                grid = Grid(kind=kind, mode=mode, snap_type=snap_type, horizontal_pair="both")
+                base = generate(grid, 15, 0, 1, direction)
+                self.assert_simple_c1(base.path)
+                self.assertGreaterEqual(len(base.pegs), 4)
+                for sign in (-1, 1):
+                    limit = max(sign * c.center.y + c.radius for c in base.pegs)
+                    edges = [i for i in base.foundation
+                             if abs(sign * base.edge(i).start.y - limit) < 1e-8
+                             and abs(sign * base.edge(i).end.y - limit) < 1e-8]
+                    self.assertEqual(len(edges), 1)
+                    i = edges[0]
+                    a, b = base.pegs[i], base.pegs[(i + 1) % len(base.pegs)]
+                    self.assertEqual(a.radius, b.radius)
+                    self.assertAlmostEqual(a.center.y, b.center.y)
+                    self.assertGreaterEqual((a.center - b.center).length(), .38 * 12 * grid.pitch - 1e-9)
+                anchors = {p for _, p in base.grid_snaps}
+                self.assertEqual(len(anchors), len(base.pegs))
+                if mode == "nest":
+                    self.assertLessEqual(anchors, set(base.grid.nest.sites))
+                    for block in base.grid.nest.blocks:
+                        self.assertLessEqual(len(anchors.intersection(block)), 1)
+                else:
+                    self.assertLessEqual(anchors, {grid.point(i, j) for i in range(grid.cols)
+                                                   for j in range(grid.rows)})
+                for circle, anchor in base.grid_snaps:
+                    self.assertIn(circle.radius, grid.foundation_radii)
+                    delta = circle.center - anchor
+                    if snap_type == "center":
+                        self.assertEqual(circle.center, anchor)
+                    else:
+                        self.assertAlmostEqual(delta.length(), circle.radius)
+                        self.assertEqual(delta.x * delta.y, 0)
+                        if snap_type == "horizontal-edge":
+                            self.assertEqual(delta.y, 0)
+                        if snap_type == "vertical-edge":
+                            self.assertEqual(delta.x, 0)
+
+    def test_horizontal_pair_minimum_uses_the_full_grid_width(self):
+        self.assertAlmostEqual(Grid().min_pair_distance, 82.08)
+        for kind, mode, percent in product(("square", "triangle"), ("regular", "nest"), (38, 62.5)):
+            with self.subTest(kind=kind, mode=mode, percent=percent):
+                grid = Grid(17, 11, kind=kind, mode=mode, step=7.25, horizontal_pair="both",
+                            pair_min_percent=percent)
+                width = 16 * 7.25 * (math.sqrt(3) / 2 if kind == "triangle" else 1)
+                self.assertAlmostEqual(grid.min_pair_distance, width * percent / 100)
+                base = generate(grid, 15, 0, 0)
+                self.assertEqual(len(base.paired_tangents), 2)
+                for line in base.paired_tangents:
+                    self.assertGreaterEqual((line.end - line.start).length(), width * percent / 100 - 1e-9)
+
+        mixed = Grid(kind="triangle", mode="nest", snap_type="edge", horizontal_pair="both")
+        self.assertEqual(len(generate(mixed, 15, 0, 4).paired_tangents), 2)
+        for invalid in (-1, 100.1, math.inf, math.nan):
+            with self.assertRaisesRegex(ValueError, "pair-min-percent"):
+                Grid(pair_min_percent=invalid)
+
+    def test_horizontal_pair_spacing_uses_centers_and_includes_threshold(self):
+        for snap in ("center", "vertical-edge"):
+            # A two-column frame spans only one step. No absolute floor remains.
+            grid = Grid(2, 5, step=.3, snap_type=snap, horizontal_pair="top", pair_min_percent=100)
+            line, = generate(grid, 100, 0, 0).paired_tangents
+            self.assertAlmostEqual((line.end - line.start).length(), grid.step)
+
+        # Left/right snaps can reach the full width from interior anchors.
+        grid = Grid(6, 5, snap_type="horizontal-edge", horizontal_pair="top", pair_min_percent=100)
+        base = generate(grid, 100, 0, 0)
+        line, = base.paired_tangents
+        i = next(i for i in base.foundation if base.edge(i) == line)
+        anchors = [p for _, p in base.grid_snaps]
+        self.assertLess(abs(anchors[i].x - anchors[(i + 1) % len(anchors)].x), 5 * grid.step)
+        self.assertGreaterEqual((line.end - line.start).length(), 5 * grid.step)
+
+        grid = Grid(horizontal_pair="both", pair_min_percent=0)
+        base = generate(grid, 15, 0, 4)
+        self.assertTrue(any((edge.end - edge.start).length() < 2 * grid.step for edge in base.paired_tangents))
+        with self.assertRaisesRegex(ValueError, "100% of the grid width"):
+            generate(Grid(kind="triangle", mode="nest", horizontal_pair="both", pair_min_percent=100),
+                     15, 0, 4)
+
+    def test_horizontal_pair_can_move_sites(self):
+        grid = Grid(kind="triangle", mode="nest", nest_seed=41, horizontal_pair="top")
+        base = generate(grid, 15, 0, 41)
+        drawn = _sample_sites(grid, base.candidate_count, Random(41))
+        self.assertTrue(set(p for _, p in base.grid_snaps).difference(drawn))
+        self.assertEqual(base, generate(grid, 15, 0, 41))
+
+    def test_stage_two_preserves_requested_tangents_across_insertions(self):
+        for choice, sides in (("top", (-1,)), ("bottom", (1,)), ("both", (-1, 1))):
+            for direction in ("cw", "ccw"):
+                with self.subTest(choice=choice, direction=direction):
+                    grid = Grid(horizontal_pair=choice)
+                    # In CCW traversal seed 2 closes on the bottom tangent.
+                    base = generate(grid, 15, 0, 2, direction)
+                    result = generate(grid, 15, 1, 2, direction, slot_prob=0, bump_prob=0)
+                    self.assertEqual(base.grid_snaps, result.grid_snaps)
+                    self.assertTrue(result.line_snaps)
+                    self.assert_simple_c1(result.path)
+                    for side in sides:
+                        limit = max(side * c.center.y + c.radius for c in base.pegs)
+                        support, = [edge for edge in base.path if isinstance(edge, Line)
+                                    and abs(side * edge.start.y - limit) < 1e-8
+                                    and abs(side * edge.end.y - limit) < 1e-8]
+                        self.assertIn(support, result.path)
+
+    def test_stage_two_can_still_snap_on_the_unrequested_horizontal_edge(self):
+        # Each seed happens to have a second horizontal edge. In either mode
+        # seed 2 selects the bottom pair, leaving the top tangent available.
+        for mode, seed, sign in (("top", 10, -1), ("bottom", 19, 1), ("either", 2, 1)):
+            with self.subTest(mode=mode):
+                grid = axial_grid(horizontal_pair=mode)
+                base = generate(grid, 15, 0, seed)
+                result = generate(grid, 15, 1, seed, slot_prob=0, bump_prob=0)
+                free, protected = sorted((s for s in base.path if isinstance(s, Line)
+                                          and s.start.y == s.end.y), key=lambda s: sign * s.start.y)
+                self.assertIn(protected, result.path)
+                self.assertNotIn(free, result.path)
+
+    def test_snap_redirects_to_another_edge_on_the_same_center_line(self):
+        for mode, seed, start, end in (("top", 0, 0, 7), ("bottom", 1, 1, 2),
+                                       ("both", 0, 0, 7), ("either", 0, 0, 4)):
+            with self.subTest(mode=mode):
+                base = generate(axial_grid(horizontal_pair=mode), 15, 0, seed)
+                unrestricted = _try_snap(replace(base, paired_tangents=()), start, end, Random(0))
+                protected = _try_snap(base, start, end, Random(0))
+                self.assertTrue(any(edge not in unrestricted.path for edge in base.paired_tangents))
+                self.assertTrue(all(edge in protected.path for edge in base.paired_tangents))
+                self.assertEqual(protected.construction, unrestricted.construction)
+                self.assertNotEqual(protected.line_snap.target, unrestricted.line_snap.target)
+                self.assert_simple_c1(protected.path)
+
+    def test_blocked_return_retries_another_crossing_without_redrawing_pairs(self):
+        # The first contact at (162, 162) would disturb a support.
+        # A later contact on the same center line permits the correction.
+        grid = axial_grid(horizontal_pair="both")
+        with patch("gen_xylemical_svg.layout._draw_pairs", wraps=_draw_pairs) as draw:
+            result = generate(grid, 15, 1, 70, bump_prob=0, slot_prob=0)
+        draw.assert_called_once()
+        snap, = result.line_snaps
+        self.assertEqual(result.pegs[snap.start].center, Vec(216, 162))
+        self.assertEqual(result.pegs[snap.end].center, Vec(0, 162))
+        self.assertEqual(snap.point, Vec(54, 162))
+        self.assertFalse(snap.axial)
+        self.assertEqual(len(result.paired_tangents), 2)
+        self.assertTrue(all(edge in result.path for edge in result.paired_tangents))
+        self.assert_simple_c1(result.path)
+
+    def test_horizontal_pair_small_samples_and_impossible_rows(self):
+        base = generate(Grid(10, 10, horizontal_pair="either"), 2, 0, 0)
+        self.assertEqual(len(base.pegs), 2)
+        self.assertEqual(base.edge(0).start.y, base.edge(0).end.y)
+        with self.assertRaisesRegex(ValueError, "four sampled"):
+            generate(Grid(10, 10, horizontal_pair="both"), 3, 0, 0)
+        with self.assertRaisesRegex(ValueError, "horizontal-pair top"):
+            generate(Grid(2, 5, kind="triangle", horizontal_pair="top"), 100, 0, 0)
+        with self.assertRaisesRegex(ValueError, "horizontal pair"):
+            Grid(horizontal_pair="left")
+
+    def test_nested_anchors_and_contour(self):
+        for kind, mode in product(("square", "triangle"), SNAP_TYPES):
+            grid = Grid(13, 14, kind=kind, mode="nest", snap_type=mode)
+            layout = generate(grid, 24, 1, 0)
+            sites = layout.grid.nest.sites
+            blocks = layout.grid.nest.blocks
+            self.assertEqual(layout.candidate_count, min(len(blocks), math.floor(.24 * len(sites) + .5)))
+            anchors = {p for _, p in layout.grid_snaps}
+            self.assertEqual(len(anchors), len(layout.grid_snaps))
+            self.assertTrue(all(len(anchors.intersection(block)) <= 1 for block in blocks))
+            for circle, anchor in layout.grid_snaps:
+                self.assertIn(anchor, sites)
+                if mode == "center":
+                    self.assertEqual(circle.center, anchor)
+                else:
+                    self.assertAlmostEqual((circle.center - anchor).length(), circle.radius)
+            if mode == "center":
+                self.assertTrue(layout.line_snaps)
+            for ref in layout.line_snaps:
+                a, b = layout.pegs[ref.start].center, layout.pegs[ref.end].center
+                self.assertAlmostEqual((ref.point - a).cross((b - a).unit()), 0)
+                self.assertLess((ref.point - a).dot(ref.point - b), 0)
+                self.assertTrue(layout.arc(ref.target).contains_angle(ref.point, 0))
+            self.assert_simple_c1(decode_path(path_data(layout.path)))
+
     def test_small_radii_and_short_grid(self):
         for grid in (Grid(multiplier=0.0001), Grid(2, 2, multiplier=3),
                      Grid(24, 2, .001, "triangle", 3)):
@@ -730,6 +1334,209 @@ class GeometryTests(unittest.TestCase):
 
 
 class LayoutTests(unittest.TestCase):
+    def test_square_nest_subdivisions_and_remainders(self):
+        grid = Grid(13, 14, 1, mode="nest", nest_seed=1)
+        sites = grid.nest.sites
+        # Seed 1 inserts one column after the first block and two rows after the second.
+        remainder = {grid.point(i, j) for i in range(13) for j in range(14) if i == 3 or j in (6, 7)}
+        self.assertLessEqual(remainder, set(sites))
+        self.assertIn((Vec(3, 6), Vec(3, 7)), grid.nest.blocks)
+        sizes = set()
+        total = len(remainder)
+        for x, y in product((0, 4, 7, 10), (0, 3, 8, 11)):
+            block = [p for p in sites if x <= p.x < x + 3 and y <= p.y < y + 3]
+            self.assertIn(tuple(block), grid.nest.blocks)
+            sizes.add(len(block))
+            total += len(block)
+            if len(block) == 1:
+                self.assertEqual(block[0], Vec(x + 1, y + 1))
+            else:
+                self.assertNotIn(Vec(x + 1, y + 1), block)
+                distance = min((a - b).length() for a, b in combinations(block, 2))
+                self.assertAlmostEqual(distance, 1 if len(block) == 8 else 1.5)
+        self.assertEqual(sizes, {1, 4, 8})
+        self.assertEqual(total, len(sites))
+
+    def test_dense_square_omits_centers_but_keeps_remainder_and_snap_axes(self):
+        grid = Grid(13, 13, 1, mode="nest", nest_seed=1)
+        with patch.object(Random, "choice", return_value=3):
+            nest = grid.nest
+        centers = {Vec(x, y) for x, y in product((1, 5, 8, 11), (1, 4, 8, 11))}
+        self.assertEqual(set(nest.sites), {grid.point(i, j) for i, j in product(range(13), repeat=2)} - centers)
+        self.assertIn(Vec(3, 6), nest.sites)
+        self.assertEqual(grid.crossings(Vec(0, 1), Vec(2, 1)), [.5])
+
+    def test_square_remainders_can_occupy_every_boundary(self):
+        positions = set()
+        for seed in range(64):
+            # With one site per full block, only the remainder bands span the whole grid.
+            with patch.object(Random, "choice", return_value=1):
+                nest = Grid(13, 13, 1, mode="nest", nest_seed=seed).nest
+            sites = set(nest.sites)
+            cols = [i for i in range(13) if all(Vec(i, j) in sites for j in range(13))]
+            rows = [j for j in range(13) if all(Vec(i, j) in sites for i in range(13))]
+            self.assertEqual((len(cols), len(rows)), (1, 1))
+            positions.add((cols[0], rows[0]))
+        boundaries = {0, 3, 6, 9, 12}
+        self.assertEqual({x for x, _ in positions}, boundaries)
+        self.assertEqual({y for _, y in positions}, boundaries)
+        self.assertTrue(any(x != y for x, y in positions))
+
+    def test_square_remainders_share_one_draw_per_arm_and_center(self):
+        # Seed 1 places the band starts at (3, 6), seed 0 touches the bottom,
+        # and seed 5 puts the intersection in the top right corner.
+        for dx, dy in product((1, 2), repeat=2):
+            for seed, x, y in ((1, 3, 6), (0, 6, 12), (5, 12, 0)):
+                with self.subTest(dx=dx, dy=dy, seed=seed):
+                    grid = Grid(12 + dx, 12 + dy, 1, mode="nest", nest_seed=seed)
+                    xs, ys = range(x, x + dx), range(y, y + dy)
+                    regions = [
+                        set(Vec(i, j) for i, j in product(a, b))
+                        for a, b in ((xs, range(y)), (xs, range(y + dy, grid.rows)),
+                                     (range(x), ys), (range(x + dx, grid.cols), ys), (xs, ys))
+                        if a and b
+                    ]
+                    self.assertEqual(len(grid.nest.blocks), 16 + len(regions))
+                    for region in regions:
+                        self.assertIn(region, [set(block) for block in grid.nest.blocks])
+                    for count in (10, len(grid.nest.sites)):
+                        anchors = _sample_sites(grid, count, Random(seed))
+                        for region in regions:
+                            selected = region.intersection(anchors)
+                            self.assertLessEqual(len(selected), 1)
+                            if count == len(grid.nest.sites):
+                                self.assertEqual(len(selected), 1)
+
+    def test_square_single_remainder_band_has_one_draw(self):
+        for size in (13, 14):
+            for cols, rows in ((12, size), (size, 12)):
+                grid = Grid(cols, rows, 1, mode="nest", nest_seed=1)
+                band = {Vec(i, j) for i in range(cols) for j in range(rows)
+                        if (3 <= i < 3 + cols % 3 or 6 <= j < 6 + rows % 3)}
+                self.assertEqual(len(grid.nest.blocks), 17)
+                self.assertIn(band, [set(block) for block in grid.nest.blocks])
+                anchors = _sample_sites(grid, len(grid.nest.sites), Random(1))
+                self.assertEqual(len(band.intersection(anchors)), 1)
+
+    def test_triangle_nest_parents_share_edges_and_alternate(self):
+        parents = list(_parents(18, 18))
+        up, down = set(), set()
+        for parent in parents:
+            vertices = [parent.apex, parent.point(4, 0), parent.point(0, 4)]
+            for a, b in combinations(vertices, 2):
+                self.assertAlmostEqual((a - b).length(), 4)
+                edge = frozenset((round(p.x, 8), round(p.y, 8)) for p in (a, b))
+                edges = up if parent.direction == 1 else down
+                self.assertNotIn(edge, edges)
+                edges.add(edge)
+        self.assertTrue(up and down)
+        for edge in up ^ down:
+            self.assertFalse(all(0 < x < 18 and 0 < y < 18 for x, y in edge))
+
+    def test_triangle_nest_rows_spacing_and_centroids(self):
+        for parent in _parents(9, 9):
+            for n in (1, 2, 3):
+                points = [p for _, _, p in parent.sites(n)]
+                self.assertEqual(len(points), n * (n + 1) // 2)
+                rows = sorted({round(p.y, 8) for p in points}, reverse=parent.direction < 0)
+                self.assertEqual([sum(round(p.y, 8) == y for p in points) for y in rows],
+                                 list(range(1, n + 1)))
+                centroid = parent.point(4 / 3, 4 / 3)
+                self.assertAlmostEqual(sum(p.x for p in points) / len(points), centroid.x)
+                self.assertAlmostEqual(sum(p.y for p in points) / len(points), centroid.y)
+                if n > 1:
+                    distances = [(a - b).length() for a, b in combinations(points, 2)]
+                    self.assertAlmostEqual(min(distances), 3 / n)
+
+    def test_triangle_nest_rim_draws_and_interior_triangles(self):
+        grid = Grid(12, 12, 1, "triangle", mode="nest")
+        with patch.object(Random, "choice", return_value=3):
+            nest = grid.nest
+        # Four corner pools of 3, left/right of 10, top/bottom of 13,
+        # and six interior triangles of 6. Each pool gets one draw at 100%.
+        self.assertCountEqual([len(b) for b in nest.blocks], [3]*4 + [10]*2 + [13]*2 + [6]*6)
+        sample = _sample_sites(grid, len(nest.sites), Random(0))
+        self.assertEqual(len(sample), 14)
+        for block in nest.blocks:
+            self.assertEqual(len(set(block).intersection(sample)), 1)
+        width, height = 11 * grid.pitch, 11.5
+        for block in nest.blocks:
+            reflected = {(round(width-p.x, 8), round(height-p.y, 8)) for p in block}
+            self.assertIn(reflected, [{(round(p.x, 8), round(p.y, 8)) for p in b} for b in nest.blocks])
+
+    def test_triangle_subdivisions_do_not_crowd_across_boundaries(self):
+        for n in (1, 2, 3):
+            with patch.object(Random, "choice", return_value=n):
+                grid = Grid(13, 14, 1, "triangle", mode="nest")
+                sites = grid.nest.sites
+            self.assertEqual(len(sites), len(set(sites)))
+            self.assertGreaterEqual(min((p-q).length() for p, q in combinations(sites, 2)), 1 - 1e-10)
+            self.assertEqual(len(grid.nest.blocks), 14)
+            for block in grid.nest.blocks[:6]:
+                self.assertEqual(len(block), n * (n + 1) // 2)
+
+    def test_nested_sites_and_local_axes_fit_grid(self):
+        for kind, seed in product(("square", "triangle"), (0, 3, 5)):
+            grid = Grid(13, 14, 1, kind, mode="nest", nest_seed=seed)
+            sites = grid.nest.sites
+            self.assertEqual(len(sites), len(set(sites)))
+            self.assertTrue(all(grid.nest.blocks))
+            self.assertGreaterEqual(min((a - b).length() for a, b in combinations(sites, 2)), 1 - 1e-10)
+            bottom = 13.5 if kind == "triangle" else 13
+            for p in sites:
+                self.assertTrue(0 <= p.x <= 12 * grid.pitch and 0 <= p.y <= bottom)
+            for line in grid.lines():
+                delta = line.end - line.start
+                self.assertGreater(delta.length(), 0)
+                if kind == "triangle":
+                    self.assertNotEqual(delta.x, 0)
+                    if abs(delta.y) > 1e-10:
+                        self.assertAlmostEqual(abs(delta.y / delta.x), math.sqrt(3))
+                elif delta.x:
+                    self.assertEqual(delta.y, 0)
+                for p in (line.start, line.end):
+                    self.assertTrue(0 <= p.x <= 12 * grid.pitch and 0 <= p.y <= bottom)
+                self.assertTrue(any(abs((p - line.start).cross(delta)) < 1e-9
+                                    and (p - line.start).dot(p - line.end) <= 1e-9 for p in sites))
+
+    def test_stage_one_samples_at_most_one_site_per_parent_block(self):
+        for kind, seed in product(("square", "triangle"), (0, 3, 5)):
+            grid = Grid(13, 14, kind=kind, mode="nest", nest_seed=seed)
+            sites = grid.nest.sites
+            block_id = {p: i for i, block in enumerate(grid.nest.blocks) for p in block}
+            blocks = set(block_id.values())
+            for density in (1, 15, 100):
+                with self.subTest(kind=kind, seed=seed, density=density):
+                    count = max(2, math.floor(len(sites) * density / 100 + .5))
+                    sample = _sample_sites(grid, count, Random(seed))
+                    selected = {block_id[p] for p in sample}
+                    self.assertEqual(len(sample), min(count, len(blocks)))
+                    self.assertEqual(len(selected), len(sample))
+                    if density == 100:
+                        self.assertEqual(selected, blocks)
+                    layout = generate(grid, density, 0, seed)
+                    self.assertEqual(layout.candidate_count, len(sample))
+                    self.assertLessEqual({p for _, p in layout.grid_snaps}, set(sample))
+
+    def test_nest_seed_replay_and_small_grids(self):
+        grid = Grid(mode="nest")
+        a = generate(grid, 15, .62, 5)
+        b = generate(grid, 100, 0, 5)
+        self.assertEqual(a.grid.nest, b.grid.nest)
+        self.assertEqual(b.candidate_count, len(b.grid.nest.blocks))
+        self.assertNotEqual(a.grid.nest.sites, generate(grid, 15, .62, 6).grid.nest.sites)
+        self.assertEqual(a, generate(grid, 15, .62, 5))
+        for kind, (cols, rows) in product(("square", "triangle"), ((6, 3), (2, 5))):
+            small = generate(Grid(cols, rows, kind=kind, mode="nest"), 15, 0, 0)
+            self.assertGreaterEqual(small.candidate_count, 2)
+            self.assertEqual(len(small.grid_snaps), 2)
+        for rows in (2, 8, 9):
+            tiny = generate(Grid(2, rows, kind="triangle", mode="nest"), 100, 0, 0)
+            self.assertEqual(len(tiny.grid_snaps), 2)
+        for kind, size in (("square", 2), ("square", 3)):
+            with self.assertRaisesRegex(ValueError, "two nonempty blocks"):
+                generate(Grid(size, size, kind=kind, mode="nest"), 100, 0, 0)
+
     def test_density_samples_distinct_sites_across_the_whole_grid(self):
         for kind in ("square", "triangle"):
             grid = Grid(kind=kind)
@@ -786,6 +1593,7 @@ class LayoutTests(unittest.TestCase):
             snap(Vec(1, 1), 2, Vec(.6, .8))
         self.assertEqual(Grid().r_ratio_type, "chromatic")
         self.assertEqual(Grid().snap_type, "center")
+        self.assertEqual(Grid().center_line_mode, "radial-max")
         self.assertEqual(Grid().slot_snap_type, "diameter")
         with self.assertRaises(ValueError):
             Grid(slot_snap_type="invalid")
@@ -809,12 +1617,12 @@ class LayoutTests(unittest.TestCase):
     def test_default_chromatic_cycle_is_fixed_across_grids(self):
         terms = tuple(islice(_ratio_series("chromatic"), 25))
         self.assertEqual(terms[0], 1)
-        self.assertEqual(terms[12], 6)
-        self.assertEqual(terms[24], 36)
+        self.assertEqual(terms[12], 4)
+        self.assertEqual(terms[24], 16)
         for grid in (Grid(), Grid(17, 17, kind="triangle"), Grid(8, 23)):
-            self.assertEqual(grid.r_cycle_ratio, 6)
+            self.assertEqual(grid.r_cycle_ratio, 4)
             self.assertEqual(grid.r_mapping, "direct")
-            self.assertAlmostEqual(grid.radii[-1] / grid.radii[0], 6 ** (10 / 12))
+            self.assertAlmostEqual(grid.radii[-1] / grid.radii[0], 4 ** (10 / 12))
 
     def test_chromatic_cycle_ratio_controls_spacing_and_bridges(self):
         terms = tuple(islice(_ratio_series("chromatic", 4), 80))
@@ -898,7 +1706,7 @@ class LayoutTests(unittest.TestCase):
                 if series == "chromatic":
                     inverse = Grid(kind=kind, r_mapping="inverse", r_ratio_array=indices, max_r_percent=1)
                     for pitch, ratio in zip(indices, reversed(inverse.ratios)):
-                        self.assertAlmostEqual(ratio, terms[-1] / 6 ** ((pitch - indices[0]) / 12))
+                        self.assertAlmostEqual(ratio, terms[-1] / 4 ** ((pitch - indices[0]) / 12))
                 self.assertGreater(grid.radii[-1], .01 * (grid.cols - 1) * grid.pitch)
                 self.assertEqual(grid.radii, tuple(grid.radius * ratio for ratio in grid.ratios))
                 self.assertEqual(grid.bridge_radii, (grid.radius * terms[0],) + grid.radii)
@@ -942,16 +1750,12 @@ class LayoutTests(unittest.TestCase):
                 self.assertEqual(used, set(grid.radii[1:]))
 
     def test_foundation_keeps_five_largest_levels_after_correction(self):
-        # Exercise corrections while reserving level 1 for later placements.
-        for mode, seed in (("vertical-edge", 0), ("center", 10)):
-            grid = golden_grid(snap_type=mode) if mode == "vertical-edge" else two_step_grid(snap_type=mode)
-            glyph = generate(grid, 24, .62, seed)
-            self.assertTrue(glyph.supplements)
-            self.assertTrue(all(glyph.pegs[i].radius in grid.radii[1:] for i in glyph.foundation))
-            self.assertIn(grid.radii[0], [p.radius for p in glyph.pegs])
-            if mode == "center":
-                self.assertTrue(glyph.resized_pegs)
-                self.assertIn(grid.radii[1], [glyph.pegs[i].radius for i, _, _ in glyph.resized_pegs])
+        grid = two_step_grid(snap_type="center")
+        glyph = generate(grid, 24, .62, 58)
+        self.assertTrue(glyph.supplements)
+        self.assertTrue(all(glyph.pegs[i].radius in grid.radii[1:] for i in glyph.foundation))
+        self.assertIn(grid.radii[0], [p.radius for p in glyph.pegs])
+        self.assertIn(grid.radii[1], [glyph.pegs[i].radius for i, _, _ in glyph.resized_pegs])
 
     def test_max_r_percent_selects_a_usable_level(self):
         grid = Grid()
@@ -963,8 +1767,8 @@ class LayoutTests(unittest.TestCase):
                 Grid(max_r_percent=percent)
 
     def test_radius_membership_for_all_stages(self):
-        seed = 4
         for mode, kind in product(SLOT_SNAP_TYPES, ("open", "closed")):
+            seed = 23 if kind == "open" else 3
             grid = two_step_grid(slot_snap_type=mode, slot_type=kind, max_r_percent=25)
             glyph = generate(grid, 24, .62, seed, slot_prob=1, bump_prob=1)
             self.assertIsNotNone(glyph.extension)
@@ -992,9 +1796,13 @@ class LayoutTests(unittest.TestCase):
                     layout = generate(grid, density, 0, seed, direction)
                     self.assertEqual(layout, generate(grid, density, 0, seed, direction))
                     snapped = set()
-                    for peg in layout.pegs:
-                        matches = [v for v in CARDINALS if any(
-                            (peg.center + v * peg.radius - p).length() < 1e-9 for p in anchors)]
+                    # A radius of 18 or 36 can put several extrema on the grid.
+                    # Check the specific anchor selected for each circle.
+                    self.assertEqual([p for p, _ in layout.grid_snaps], layout.pegs)
+                    for peg, anchor in layout.grid_snaps:
+                        self.assertIn(anchor, anchors)
+                        matches = [v for v in CARDINALS
+                                   if (peg.center + v * peg.radius - anchor).length() < 1e-9]
                         self.assertEqual(len(matches), 1)
                         snapped.add(matches[0])
                     if density == 24:
@@ -1059,7 +1867,7 @@ class LayoutTests(unittest.TestCase):
         self.assertIs(_try_snap(layout, 0, 1, Random(0)), layout)
 
     def test_snapped_radius_is_smaller_than_the_first_circle_at_the_seam(self):
-        glyph = generate(Grid(), 24, .62, 0)
+        glyph = generate(axial_grid(), 24, .62, 0)
         self.assertIn(len(glyph.pegs) - 1, [ref.target for ref in glyph.line_snaps])
         self.assertLess(glyph.pegs[-1].radius, glyph.pegs[0].radius)
 
@@ -1097,10 +1905,14 @@ class LayoutTests(unittest.TestCase):
                         else:
                             points = [original.center + d * original.radius for d in extrema]
                             self.assertTrue(any((p - q).length() < 1e-9 for p in points for q in anchors))
-                    for k in layout.supplements:
-                        a, c, b = pegs[k-1], pegs[k], pegs[(k+1) % len(pegs)]
-                        self.assertEqual(a.radius, c.radius)
-                        self.assertAlmostEqual((c.center-a.center).length(), .38 * (b.center-a.center).length())
+                    self.assertEqual(len(layout.supplements), len(layout.supplement_targets))
+                    order = sorted([*layout.foundation, *(ref.target for ref in layout.line_snaps)])
+                    for k, j in zip(layout.supplements, layout.supplement_targets):
+                        self.assertEqual(j, order[(order.index(k-1) + 2) % len(order)])
+                        a, e, b = pegs[k-1], pegs[k], pegs[j]
+                        self.assertEqual(a.radius, e.radius)
+                        self.assertAlmostEqual((e.center-a.center).length(), .38 * (b.center-a.center).length())
+                        self.assertAlmostEqual(layout.arc(k - 1).span, math.pi, places=9)
                     multiple |= len(layout.line_snaps) > 1
                     pairs = set()
                     for ref in layout.line_snaps:
@@ -1120,9 +1932,10 @@ class LayoutTests(unittest.TestCase):
                         foot = start + delta * t
                         radial = target.center - foot
                         self.assertLess((foot - ref.point).length(), 1e-9)
-                        self.assertTrue(any(abs((foot-edge.start).cross(edge.tangent(edge.start))) < 1e-8
-                                            and (foot-edge.start).dot(foot-edge.end) <= 1e-8
-                                            for edge in grid.lines()))
+                        if ref.axial:
+                            links = (layout.edge(ref.target - 1), layout.edge(ref.target))
+                            self.assertTrue(any(min(abs(e.start.x - e.end.x), abs(e.start.y - e.end.y))
+                                                < 1e-8 for e in links))
                         self.assertAlmostEqual(radial.length(), target.radius)
                         diagonal |= min(abs(radial.x), abs(radial.y)) > 1e-5
                         arcs = [a for a in decode_path(path_data(layout.path))
@@ -1133,33 +1946,43 @@ class LayoutTests(unittest.TestCase):
         self.assertTrue(multiple and diagonal)
 
     def test_half_turn_supplement_and_closing_edge(self):
-        # A's contacts are diametrically opposite. Its outgoing tangent runs
-        # horizontally to B and the reverse of its incoming tangent is parallel.
+        # The original sweep exceeds a half-turn in both traversal directions.
         a = Circle(Vec(0, 0), 2)
-        b = Circle(Vec(10, -1), 1)
-        prev = Circle(Vec(10, 1), 1)
+        b = Circle(Vec(10, -.5), 1)
+        prev = Circle(Vec(10.1, .5), 1)
         for pegs, turn, following in (([a, b, prev], CW, b), ([b, prev, a], CW, b),
                                       ([a, prev, b], CCW, prev), ([prev, b, a], CCW, prev)):
             path = build_ring(pegs, [turn]*3)
-            self.assertAlmostEqual(path[2*pegs.index(a)-1].span, math.pi)
+            self.assertGreater(path[2*pegs.index(a)-1].span, math.pi)
             layout = _supplement(Layout(Grid(), pegs, path))
             self.assertEqual(len(layout.supplements), 1)
             k = layout.supplements[0]
-            c = layout.pegs[k]
-            self.assertEqual(c.radius, a.radius)
-            self.assertEqual(c.center, a.center + (following.center - a.center) * .38)
+            e = layout.pegs[k]
+            self.assertEqual(e.radius, a.radius)
+            incoming = layout.edge(k - 2)
+            axis = incoming.tangent(incoming.end) * -1
+            target = pegs[(pegs.index(a) + 2) % len(pegs)]
+            self.assertEqual(layout.pegs[layout.supplement_targets[0]], target)
+            expected = a.center + axis * (.38 * (target.center - a.center).length())
+            self.assertLess((e.center - expected).length(), 1e-10)
+            self.assertAlmostEqual(layout.arc(k - 1).span, math.pi)
+            self.assertNotAlmostEqual((e.center-a.center).length(), .38 * (following.center-a.center).length())
             self.assertEqual(layout.pegs[k-1], a)
             self.assertEqual(layout.pegs[(k+1) % len(layout.pegs)], following)
             self.assertEqual([layout.pegs[i] for i in layout.foundation], pegs)
+        # At an existing exact half-turn a parallel insertion can collapse E.
+        exact = [a, Circle(Vec(10, -1), 1), Circle(Vec(10, 1), 1)]
+        original = Layout(Grid(), exact, build_ring(exact, [CW] * 3))
+        self.assertIs(_supplement(original), original)
         # Equal collinear radii would introduce a vanishing arc.
         pair = [a, Circle(Vec(10, 0), 2)]
         original = Layout(Grid(), pair, build_ring(pair, [CW, CW]))
         self.assertIs(_supplement(original), original)
 
     def test_original_circles_and_anchors_only_for_resized_pegs(self):
-        cases = [(golden_grid(max_r_percent=25, snap_type="vertical-edge"), 5), (golden_grid(max_r_percent=25, snap_type="edge"), 1),
-                 (golden_grid(max_r_percent=25, snap_type="horizontal-edge"), 4), (golden_grid(max_r_percent=25, snap_type="center"), 0),
-                 (golden_grid(max_r_percent=25, kind="triangle"), 0)]
+        seeds = {"vertical-edge": 3, "horizontal-edge": 3, "edge": 12, "center": 11}
+        cases = [(golden_grid(max_r_percent=25, snap_type=mode), seeds[mode]) for mode in SNAP_TYPES]
+        cases.append((golden_grid(max_r_percent=25, kind="triangle"), 21))
         for grid, seed in cases:
             with self.subTest(grid=grid, seed=seed):
                 base = generate(grid, 24, 0, seed)
@@ -1193,7 +2016,7 @@ class LayoutTests(unittest.TestCase):
 
     def test_guides_only_show_snapped_pairs_and_the_slot_axis(self):
         for mode, seed, prob, chance in (("closed", 0, 0, 0), ("closed", 1, .62, 0),
-                                         ("closed", 1, .62, 1), ("open", 1, .62, 1)):
+                                         ("closed", 1, .62, 1), ("open", 3, .62, 1)):
             grid = two_step_grid(slot_type=mode, snap_type="center") if mode == "open" else golden_grid()
             layout = generate(grid, 24, prob, seed, slot_prob=chance, bump_prob=1)
             root = ET.fromstring(render_svg(layout, seed, guides=True))

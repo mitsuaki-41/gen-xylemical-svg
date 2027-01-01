@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import atan2, cos, hypot, isfinite, pi, sin, sqrt, tau, ulp
+from math import atan2, cos, hypot, isfinite, log2, pi, sin, sqrt, tau, ulp
 from random import Random
 from typing import Sequence
 
@@ -112,6 +112,47 @@ Segment = Line | Arc
 
 def separated(a: Circle, b: Circle) -> bool:
     return (b.center - a.center).length() > (a.radius + b.radius) * (1 + EPS)
+
+
+def direction_entropy(line: Line) -> float:
+    """Binary entropy in bits of the squared direction cosines."""
+    delta = line.end - line.start
+    length = delta.length()
+    if not length:
+        raise InvalidPath("A zero-length tangent has no direction")
+    minor = min(abs(delta.x), abs(delta.y)) / length
+    if minor <= EPS:
+        return 0.0
+    p = minor * minor
+    return -p * log2(p) - (1 - p) * log2(1 - p)
+
+
+def axial_contacts(start: Vec, delta: Vec, offset: Vec, radius: float,
+                   before: Circle, after: Circle) -> list[float]:
+    """Fractions on an open center segment for axis-aligned internal tangents.
+
+    The new center follows start + t * delta + offset. For opposite turns
+    its projection on the tangent normal differs by the sum of the radii.
+    The caller checks which directed tangent actually belongs to the path.
+    """
+    origin = start + offset
+    fractions = set()
+    tolerance = EPS * delta.length()
+    for neighbor in (before, after):
+        gap = radius + neighbor.radius
+        diff = neighbor.center - origin
+        for distance, step in ((diff.x, delta.x), (diff.y, delta.y)):
+            if abs(step) <= tolerance:
+                # A coincident constraint admits a continuous family. The
+                # other axis can still give an exact two-tangent solution.
+                if abs(abs(distance) - gap) <= tolerance:
+                    fractions.update((.25, .5, .75))
+                continue
+            for target in (distance - gap, distance + gap):
+                t = target / step
+                if EPS < t < 1 - EPS:
+                    fractions.add(t)
+    return sorted(fractions)
 
 
 def choose_turns(circles: Sequence[Circle], prob: float, rng: Random) -> list[int]:
