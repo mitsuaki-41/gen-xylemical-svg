@@ -4,4 +4,4 @@ output/
 *.egg-info/
 build/
 dist/
-doc/
+docs/
