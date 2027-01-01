@@ -1,6 +1,6 @@
 [project]
 name = "gen-xylemical-svg"
-version = "0.4.1"
+version = "0.4.2"
 description = "Generates random SVG glyphs from circular arcs and straight tangents, inspired by Xylem typeface."
 requires-python = ">=3.10"
 dependencies = []
